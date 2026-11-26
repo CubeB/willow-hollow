@@ -82,10 +82,11 @@ const SAID: egui::Color32 = egui::Color32::from_rgb(236, 214, 150);
 const FAINT: egui::Color32 = egui::Color32::from_rgb(160, 168, 176);
 const ASKED: egui::Color32 = egui::Color32::from_rgb(130, 138, 148);
 /// The window's width inside its margins, and how high above the foot of the view it
-/// stands: low, so that whoever is talking stands clear above it (the hotbar is put away
-/// while it is open).
-const WIDTH: f32 = 600.0;
-const LIFT: f32 = 14.0;
+/// stands: low and wide rather than tall, the choices two to a row, so that it takes no
+/// more than about a third of the view and whoever is talking stands clear above it (the
+/// hotbar is put away while it is open).
+const WIDTH: f32 = 760.0;
+const LIFT: f32 = 6.0;
 
 fn text(s: impl Into<String>, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(s).size(size).color(color)
@@ -106,12 +107,12 @@ pub fn show(ctx: &egui::Context, talk: &Talk) -> Option<usize> {
         egui::Key::Num9,
     ];
     let mut picked = ctx.input(|i| KEYS.iter().take(talk.choices.len()).position(|&k| i.key_pressed(k)));
-    let wide = WIDTH.min(ctx.content_rect().width() - 60.0);
+    let wide = WIDTH.min(ctx.content_rect().width() - 40.0);
     egui::Area::new(egui::Id::unique("talk")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -LIFT]).fade_in(false).show(ctx, |ui| {
-        egui::Frame::new().fill(PANEL).stroke(egui::Stroke::new(1.0, EDGE)).corner_radius(10).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
+        egui::Frame::new().fill(PANEL).stroke(egui::Stroke::new(1.0, EDGE)).corner_radius(10).inner_margin(egui::Margin::symmetric(18, 12)).show(ui, |ui| {
             ui.set_width(wide);
             ui.horizontal(|ui| {
-                ui.label(text(&talk.name, 21.0, INK).strong());
+                ui.label(text(&talk.name, 19.0, INK).strong());
                 ui.label(text(&talk.about, 14.0, FAINT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let met = match talk.met {
@@ -123,25 +124,30 @@ pub fn show(ctx: &egui::Context, talk: &Talk) -> Option<usize> {
                     ui.label(text(met, 12.0, FAINT));
                 });
             });
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             if let Some(asked) = &talk.asked {
-                ui.label(text(format!("\u{201c}{asked}\u{201d}"), 14.0, FAINT).italics());
-                ui.add_space(4.0);
+                ui.label(text(format!("\u{201c}{asked}\u{201d}"), 13.0, FAINT).italics());
+                ui.add_space(2.0);
             }
-            ui.label(text(&talk.said, 17.0, SAID));
-            ui.add_space(8.0);
-            for (k, (topic, words)) in talk.choices.iter().enumerate() {
-                let color = if talk.done.contains(topic) { ASKED } else { INK };
-                let label = ui.add(egui::Label::new(text(format!("{}.  {words}", k + 1), 15.0, color)).sense(egui::Sense::click()));
-                if label.hovered() {
-                    ui.painter().rect_stroke(label.rect.expand(2.0), 3.0, egui::Stroke::new(1.0, EDGE), egui::StrokeKind::Outside);
+            ui.label(text(&talk.said, 16.0, SAID));
+            ui.add_space(6.0);
+            egui::Grid::new("talk choices").num_columns(2).spacing([28.0, 3.0]).min_col_width((wide - 28.0) / 2.0).show(ui, |ui| {
+                for (k, (topic, words)) in talk.choices.iter().enumerate() {
+                    let color = if talk.done.contains(topic) { ASKED } else { INK };
+                    let label = ui.add(egui::Label::new(text(format!("{}.  {words}", k + 1), 14.0, color)).sense(egui::Sense::click()));
+                    if label.hovered() {
+                        ui.painter().rect_stroke(label.rect.expand(2.0), 3.0, egui::Stroke::new(1.0, EDGE), egui::StrokeKind::Outside);
+                    }
+                    if label.clicked() {
+                        picked = Some(k);
+                    }
+                    if k % 2 == 1 {
+                        ui.end_row();
+                    }
                 }
-                if label.clicked() {
-                    picked = Some(k);
-                }
-            }
-            ui.add_space(8.0);
-            ui.label(text("A number or a click to speak.  Esc to take your leave.  The world waits while you talk.", 12.0, FAINT));
+            });
+            ui.add_space(4.0);
+            ui.label(text("A number or a click to speak.  Esc to take your leave.  The world waits while you talk.", 11.0, FAINT));
         });
     });
     picked
