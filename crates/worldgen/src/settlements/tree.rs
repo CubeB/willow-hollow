@@ -264,6 +264,9 @@ const END_CLEAR: i32 = m(1.2) as i32 * CELLS;
 /// a lantern hung at one needs below it, in cells.
 const SPARE: usize = 12;
 const LANTERN_ROOM: i32 = 12;
+/// How long a ribbon tied on the tree hangs, in cells, from the shortest to the longest.
+const RIBBON_SHORTEST: i32 = 4;
+const RIBBON_LONG: i32 = 7;
 /// The colours the ribbons are dyed: madder red, woad blue, weld yellow, and undyed.
 const DYES: [Voxel; 4] = [mat::CLOTH_RED, mat::CLOTH_BLUE, mat::CLOTH_YELLOW, mat::CLOTH_PALE];
 /// The flowers left in season: each comes and goes with its own months.
@@ -608,9 +611,11 @@ fn ribbons(
     under.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1.x, a.1.y, a.1.z).cmp(&(b.1.x, b.1.y, b.1.z))));
     let mut knots: Vec<IVec3> = Vec::new();
     let tie = |knot: IVec3, along_x: bool, h: u32, out: &mut Vec<PlantBox>, knots: &mut Vec<IVec3>| {
+        // A short strip of a few cells, a hand or two long, so it reads as tied cloth at
+        // the grid of the world rather than a long sheet streaming (#207).
         let room = room(knot);
-        let length = (12 + (h >> 8) as i32 % 19).min(room).min(cloth::RIBBON_LONGEST);
-        if length < 8 {
+        let length = (RIBBON_SHORTEST + (h >> 8) as i32 % (RIBBON_LONG - RIBBON_SHORTEST + 1)).min(room).min(cloth::RIBBON_LONGEST);
+        if length < RIBBON_SHORTEST {
             return;
         }
         let dye = DYES[(h >> 4) as usize % DYES.len()];

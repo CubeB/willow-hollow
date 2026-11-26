@@ -297,27 +297,39 @@ fn lantern(top: Vec3, h: u32, lit: f32, b: &mut Boxes) {
 }
 
 /// The fresh ribbon tied beside the old at knot `k` of the village tree: in bright new
-/// colours at a festival, fading through the half year until the next.
+/// colours at a festival, fading through the half year until the next. A short strip
+/// built of a few boxes a cell of the world across (a tenth of a metre), one under the
+/// other, each swinging a little further than the one above, so it hangs and sways as
+/// the world's own ribbons do rather than as a long smooth sheet (#207).
 fn ribbon(town: &Town, w: &When, k: usize, b: &mut Boxes) {
     const BRIGHT: [Voxel; 5] = [mat::CLOTH_RED, mat::CLOTH_BLUE, mat::CLOTH_YELLOW, mat::CLOTH_GREEN, mat::CLOTH_PALE];
+    /// A cell of the world, in voxels.
+    const CELL: f32 = 1.0 / voxel::mesh::CELLS as f32;
     let h = hash2(town.seed ^ 0x7e1b, k as i32, 5);
     let colour = faded(rgb(BRIGHT[(h % BRIGHT.len() as u32) as usize]), w.date);
     let knot = town.knots[k];
     let a = unit(h) * std::f32::consts::TAU;
-    let top = knot + Vec3::new(a.cos(), 0.0, a.sin()) * 0.22;
-    let len = 1.2 + 1.0 * unit(hash2(h, 1, 7));
+    // Beside the old ribbon, on the grid of cells it is tied to.
+    let top = ((knot + Vec3::new(a.cos(), 0.0, a.sin()) * 0.22) / CELL).round() * CELL;
+    let cells = 3 + (unit(hash2(h, 1, 7)) * 3.0) as usize;
     // It sways a little on its own, from its knot.
     let t = w.clock * (0.9 + 0.4 * unit(h >> 3)) + unit(h >> 7) * 6.0;
-    let (p, r) = (0.10 * t.sin(), 0.07 * (t * 1.3 + 1.0).sin());
-    let yaw = a;
-    let half = -len * 0.5;
-    // The middle of the ribbon, turned about its top as the shader turns a box about its
-    // middle: roll about z, pitch about x, then yaw.
-    let v = Vec3::new(-half * r.sin(), half * r.cos(), 0.0);
-    let v = Vec3::new(v.x, v.y * p.cos(), v.y * p.sin());
+    // Square to the grid, along x or z.
+    let yaw = if h & 0x100 == 0 { 0.0 } else { std::f32::consts::FRAC_PI_2 };
     let (s, c) = yaw.sin_cos();
-    let v = Vec3::new(v.x * c - v.z * s, v.y, v.x * s + v.z * c);
-    b.put(top + v, Vec3::new(0.2, len, 0.035), yaw, [p, r], colour, 0.0);
+    let mut at = top;
+    for i in 0..cells {
+        // Each cell further down swings further, and a little after the one above.
+        let lag = i as f32 * 0.5;
+        let (p, r) = (0.10 * (t - lag).sin() * (1.0 + 0.3 * i as f32), 0.07 * ((t - lag) * 1.3 + 1.0).sin() * (1.0 + 0.3 * i as f32));
+        // The cell's middle, hung from the foot of the one above: roll about z, pitch
+        // about x, then yaw, as the shader turns a box about its middle.
+        let v = Vec3::new(CELL * 0.5 * r.sin(), -CELL * 0.5 * r.cos(), 0.0);
+        let v = Vec3::new(v.x, v.y * p.cos(), v.y * p.sin());
+        let v = Vec3::new(v.x * c - v.z * s, v.y, v.x * s + v.z * c);
+        b.put(at + v, Vec3::new(CELL * 2.0, CELL * 1.02, CELL * 0.5), yaw, [p, r], colour, 0.0);
+        at += v * 2.0;
+    }
 }
 
 /// A ribbon of colour `new` tied at the last festival before `date`, as it is by then:
