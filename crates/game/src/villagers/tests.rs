@@ -269,14 +269,18 @@ fn walking_keeps_to_the_lanes_and_paths() {
                         off(&legs, p2) < 1.5
                     };
                     let near_end = last(a) || last(b);
+                    // Going in at a door, or out, they cross the floor to where they are going
+                    // or from it, within the walls of that house (#204).
+                    let own = |x: usize| a.spot.inside == Some(x) || b.spot.inside == Some(x);
+                    let in_own = (0..town.plots.len()).any(|x| own(x) && town.plots[x].within(p2, 0.0));
                     let on_green = p2.distance(flat(town.centre)) < town.green * 0.5 + 1.0;
                     let d = off(&ways, p2);
-                    assert!(d < 1.5 || near_end || on_green || in_land, "{}: a walk strays {d:.1} voxels from the lanes at {p}", town.name);
+                    assert!(d < 1.5 || near_end || on_green || in_land || in_own, "{}: a walk strays {d:.1} voxels from the lanes at {p}", town.name);
                     // And never through a wall: into a building only by its door.
-                    for x in &town.plots {
+                    for (k, x) in town.plots.iter().enumerate() {
                         let within = x.within(p2, -0.3);
                         assert!(
-                            !within || p2.distance(flat(x.doorway)) < 3.0,
+                            !within || own(k) || p2.distance(flat(x.doorway)) < 3.0,
                             "{}: a walk from {} ({:?}) to {} ({:?}) goes through the walls of a {} ({}..{}, round {}, door {} out {}) at {p}",
                             town.name,
                             town.place_word(a.place),

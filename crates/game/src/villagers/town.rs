@@ -73,6 +73,9 @@ pub enum Where {
 /// The building of someone not of the settlement, who comes in from one of its hamlets
 /// (#207): none of its own, and they are never seen there.
 pub const AWAY: usize = usize::MAX;
+/// How far in from the doorway someone goes straight before turning to their spot
+/// inside, in voxels: a pace, clear of the door's frame.
+const INDOOR_STEP: f32 = 1.5;
 
 /// What a visitor is known by in the save, above anyone of the settlement.
 const VISITOR_IDS: usize = 1 << 40;
@@ -1579,7 +1582,7 @@ impl Town {
         // How many of the last points of its place's spur each end leaves out, and the
         // steps from the spur to it.
         let end = |p: usize, s: &Spot| match (s.inside, self.places[p].what) {
-            (Some(_), Where::Door(i)) => (0, vec![self.plots[i].doorway]),
+            (Some(_), Where::Door(i)) => (0, self.indoor_steps(i, s).to_vec()),
             (Some(_), _) => (0, Vec::new()),
             (None, _) => self.last_steps(p, s),
         };
@@ -1601,6 +1604,23 @@ impl Town {
         }
         pts.extend(eb);
         Walk::new(pts)
+    }
+
+    /// The steps from the doorway of building `i` to `s` inside it (#204): in through the
+    /// door, straight on a pace so as to clear its frame, and across the floor to it,
+    /// stepping up onto it at the last if it is a bed. Rather than step out of the doorway
+    /// onto their spot, they walk to it and from it.
+    fn indoor_steps(&self, i: usize, s: &Spot) -> [Vec3; 4] {
+        let b = &self.plots[i];
+        let floor = b.doorway.y;
+        let within = b.doorway - Vec3::new(b.out.x, 0.0, b.out.y) * INDOOR_STEP.min(flat(s.at).distance(flat(b.doorway)));
+        let short = flat(s.at) + (flat(within) - flat(s.at)).clamp_length_max(1.0);
+        [b.doorway, Vec3::new(within.x, floor, within.z), Vec3::new(short.x, floor, short.y), s.at]
+    }
+
+    /// How far the steps from the doorway of building `i` to `s` inside it are.
+    fn indoor_length(&self, i: usize, s: &Spot) -> f32 {
+        self.indoor_steps(i, s).windows(2).map(|w| w[0].distance(w[1])).sum()
     }
 
     /// The last steps to `s` at place `p`, outdoors: how many of the last points of the
@@ -1686,7 +1706,7 @@ impl Town {
     /// way: from the distances between places.
     pub fn walk_length(&self, (pa, a): (usize, &Spot), (pb, b): (usize, &Spot)) -> f32 {
         let end = |p: usize, s: &Spot| match (s.inside, self.places[p].what) {
-            (Some(_), Where::Door(i)) => self.plots[i].doorway.distance(self.places[p].at),
+            (Some(_), Where::Door(i)) => self.plots[i].doorway.distance(self.places[p].at) + self.indoor_length(i, s),
             (Some(_), _) => 0.0,
             (None, _) => self.last_length(p, s),
         };

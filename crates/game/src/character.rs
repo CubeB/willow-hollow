@@ -640,6 +640,10 @@ fn along(joint: Vec3, pitch: f32, down: f32) -> Vec3 {
     joint + Vec3::new(0.0, -down * pitch.cos(), -down * pitch.sin())
 }
 
+/// How far one box is drawn inside another where their faces would otherwise lie in one
+/// plane and flicker, in cells: too little to see.
+const INSET: f32 = 0.03;
+
 /// The hips, the joint the legs hang from and the body leans about.
 const HIPS: Vec3 = Vec3::new(0.0, 9.0, 0.0);
 
@@ -780,12 +784,12 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
         part(shoulder, pose.arm[k], 0.0, &[([-0.5 * arm, -2.5, -arm], [arm, 3.0, 2.0 * arm], look.top)]);
         let elbow = along(shoulder, pose.arm[k], 2.5);
         let sleeve = if look.rolled { shade(look.skin, 0.97) } else { shade(look.top, 0.94) };
-        part(
-            elbow,
-            pose.arm[k] + pose.fore[k],
-            0.0,
-            &[([-0.5 * arm, -2.0, -arm], [arm, 2.0, 2.0 * arm], sleeve), ([-0.5 * arm, -3.0, -arm], [arm, 1.0, 2.0 * arm], look.skin)],
-        );
+        // Someone of the settlements has the forearm a hair narrower than the upper arm, so
+        // that where the two cross at a bent elbow their sides are not in one plane, which
+        // flickers between the sleeve and the upper arm as the view moves (#204). The
+        // player is drawn as ever.
+        let (w, d) = if posed || task.is_some() { (0.5 * arm - INSET, arm - INSET) } else { (0.5 * arm, arm) };
+        part(elbow, pose.arm[k] + pose.fore[k], 0.0, &[([-w, -2.0, -d], [2.0 * w, 2.0, 2.0 * d], sleeve), ([-w, -3.0, -d], [2.0 * w, 1.0, 2.0 * d], look.skin)]);
     }
 
     let strap = shade(LEATHER, 0.85);
@@ -817,17 +821,24 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
         ]);
         body.extend([([-0.95, 1.05, deep], [0.45, 3.9, 0.08], strap), ([1.2, 1.05, deep], [0.45, 3.9, 0.08], strap)]);
     }
-    // What is worn over the body: none of it on the player, so it comes after.
-    let wide = 2.0 * g + 1.1;
+    // What is worn over the body: none of it on the player, so it comes after. Over the
+    // shoulders it stands a little clear of the outside of the arms, whatever their
+    // thickness, so that its sides and theirs are never in one plane (#204).
+    let wide = 2.0 * g + arm + 0.1;
+    let over_deep = (deep + 0.08).max(arm + 0.06);
     match look.layer {
         Layer::Bib => body.push(([-1.3 * g, 1.3, deep], [2.6 * g, 3.5, 0.12], look.over)),
+        // On a slight build, whose arms are as deep as the body, it stands clear of their
+        // front and back (#204).
         Layer::Waistcoat => body.extend([
-            ([-2.0 * g - 0.08, 1.0, -deep - 0.08], [4.0 * g + 0.16, 3.9, 2.0 * deep + 0.16], look.over),
+            ([-2.0 * g - 0.08, 1.0, -over_deep], [4.0 * g + 0.16, 3.9, 2.0 * over_deep], look.over),
             // The shirt shows down the front between its edges.
-            ([-0.45 * g, 1.0, deep + 0.08], [0.9 * g, 3.9, 0.05], look.top),
+            ([-0.45 * g, 1.0, over_deep], [0.9 * g, 3.9, 0.05], look.top),
         ]),
+        // Its lower edge a little below the underside of an arm held out level from the
+        // shoulder, rather than in line with it.
         Layer::Shawl => body.extend([
-            ([-wide, 3.5, -deep - 0.25], [2.0 * wide, 1.6, 2.0 * deep + 0.5], look.over),
+            ([-wide, 4.4 - arm, -deep - 0.25], [2.0 * wide, 0.7 + arm, 2.0 * deep + 0.5], look.over),
             // Its point hangs down the back.
             ([-1.4 * g, 1.6, -deep - 0.3], [2.8 * g, 1.9, 0.14], shade(look.over, 0.94)),
         ]),
@@ -1922,6 +1933,125 @@ mod tests {
             }
         }
         (n, sum)
+    }
+
+    /// The corners of each face of box `b` as drawn, with the way the face looks out: the
+    /// box turned by its roll, then its pitch, then its yaw, as [`Frame::part`] has it.
+    fn faces(b: &ParticleInstance) -> Vec<(Vec3, [Vec3; 4])> {
+        let ((sr, cr), (sp, cp), (sy, cy)) = (b.tilt[1].sin_cos(), b.tilt[0].sin_cos(), b.yaw.sin_cos());
+        let turn = |v: Vec3| {
+            let v = Vec3::new(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+            let v = Vec3::new(v.x, v.y * cp - v.z * sp, v.y * sp + v.z * cp);
+            Vec3::new(v.x * cy - v.z * sy, v.y, v.x * sy + v.z * cy)
+        };
+        let axes = [turn(Vec3::X), turn(Vec3::Y), turn(Vec3::Z)];
+        let (c, h) = (Vec3::from(b.pos), Vec3::from(b.size) * 0.5);
+        let mut out = Vec::new();
+        for k in 0..3 {
+            let (u, v) = (axes[(k + 1) % 3] * h[(k + 1) % 3], axes[(k + 2) % 3] * h[(k + 2) % 3]);
+            for s in [-1.0, 1.0] {
+                let mid = c + axes[k] * h[k] * s;
+                out.push((axes[k] * s, [mid - u - v, mid + u - v, mid + u + v, mid - u + v]));
+            }
+        }
+        out
+    }
+
+    /// How much ground the faces `a` and `b`, both in one plane looking out along `n`,
+    /// cover together: `a` clipped to `b`, its area.
+    fn shared(n: Vec3, a: &[Vec3; 4], b: &[Vec3; 4]) -> f32 {
+        let wind = |q: &[Vec3; 4]| (q[1] - q[0]).cross(q[2] - q[1]).dot(n);
+        let mut b = *b;
+        if wind(&b) < 0.0 {
+            b.reverse();
+        }
+        let mut poly: Vec<Vec3> = a.to_vec();
+        for i in 0..4 {
+            let (p, q) = (b[i], b[(i + 1) % 4]);
+            let side = |x: Vec3| (q - p).cross(x - p).dot(n);
+            let mut next = Vec::new();
+            for j in 0..poly.len() {
+                let (s, e) = (poly[j], poly[(j + 1) % poly.len()]);
+                let (ds, de) = (side(s), side(e));
+                if ds >= 0.0 {
+                    next.push(s);
+                }
+                if (ds >= 0.0) != (de >= 0.0) {
+                    next.push(s + (e - s) * (ds / (ds - de)));
+                }
+            }
+            poly = next;
+            if poly.len() < 3 {
+                return 0.0;
+            }
+        }
+        (1..poly.len() - 1).map(|k| (poly[k] - poly[0]).cross(poly[k + 1] - poly[0]).dot(n).abs() * 0.5).sum()
+    }
+
+    /// Which of the boxes [`draw_doing`] puts out for `look` are the arms': on each side
+    /// after the thigh (none under a skirt) and the shin, boot and toe (no shin under a
+    /// robe), the upper arm, then the forearm and the hand.
+    fn arm_boxes(look: &Look) -> Vec<usize> {
+        let legs = usize::from(!look.garment.skirted()) + if look.garment == Garment::Robe { 2 } else { 3 };
+        let side = legs + 3;
+        (0..2).flat_map(|k| k * side + legs..(k + 1) * side).collect()
+    }
+
+    #[test]
+    fn no_garment_shares_a_face_with_an_arm() {
+        // Every garment and what is worn over it, on builds from slight to stout, in every
+        // task, part of the way into each from standing, and walking: no face of an arm
+        // lies in the plane of a face of anything else drawn, looking out the same way
+        // over the same ground, which would flicker between the two as the view moves.
+        let mut shared_faces = Vec::new();
+        let builds = [Build::standing(1.7, 0.85, 1.0, 0.0), Build::standing(1.75, 1.0, 1.0, 0.0), Build::standing(1.8, 1.25, 1.0, 0.1), Build::standing(1.65, 1.4, 1.0, 0.2)];
+        for build in builds {
+            let mut poses: Vec<(String, Option<Task>, Pose)> = Vec::new();
+            for task in Task::ALL {
+                for clock in [0.0, 0.7, 1.9] {
+                    let p = task_pose(task, &build, clock, 0.3);
+                    poses.push((format!("{task:?} at {clock}"), Some(task), p));
+                    if task != Task::Lie {
+                        poses.push((format!("{task:?} half way at {clock}"), Some(task), planted(&Pose::default().toward(&p, 0.5))));
+                    }
+                }
+            }
+            for stride in 0..8 {
+                let mut g = Gait::new(0.0);
+                g.update(Doing::Afoot(1.4), stride as f32 * 0.25, None, false, None, 0.0, 0.0);
+                poses.push((format!("walking {stride}"), None, g.pose()));
+            }
+            for garment in Garment::ALL {
+                for layer in Layer::ALL {
+                    for (rolled, carried) in [(false, Carried::None), (true, Carried::Basket), (false, Carried::Staff), (false, Carried::Axe)] {
+                        let look = Look { build, garment, layer, rolled, carried, pack: false, scarf: false, ..WANDERER };
+                        let arms = arm_boxes(&look);
+                        for (what, task, pose) in &poses {
+                            let pose = carrying(carried, *task, pose);
+                            let mut out = Vec::new();
+                            draw_posed(&look, DVec3::ZERO, 0.6, &pose, *task, DVec3::ZERO, &mut out);
+                            let all: Vec<_> = out.iter().map(faces).collect();
+                            for &i in &arms {
+                                for (j, other) in all.iter().enumerate().filter(|&(j, _)| j != i) {
+                                    for (n, a) in &all[i] {
+                                        for (o, b) in other {
+                                            if n.dot(*o) < 0.9999 || (a[0] - b[0]).dot(*n).abs() > 2e-3 {
+                                                continue;
+                                            }
+                                            let area = shared(*n, a, b);
+                                            if area > 1e-4 {
+                                                shared_faces.push(format!("{garment:?} {layer:?} girth {} {carried:?} rolled {rolled}, {what}: arm box {i} and box {j} share {area:.4}", build.girth));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shared_faces.is_empty(), "{} faces shared, e.g.\n{}", shared_faces.len(), shared_faces.iter().step_by(shared_faces.len() / 40 + 1).cloned().collect::<Vec<_>>().join("\n"));
     }
 
     #[test]

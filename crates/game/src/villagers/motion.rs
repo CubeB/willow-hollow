@@ -326,9 +326,8 @@ mod tests {
                 // Just before and just after they come to each stay and leave it, seen
                 // from where they are, a millisecond apart.
                 for (hour, at) in [(s.arrive, s.spot.at), (s.leave, s.spot.at)] {
-                    // Not at the day's ends; nor indoors, where a walk starts and ends at the
-                    // door (town.rs), and someone seen from inside goes out of the door at once.
-                    if (i == 0 && hour == s.arrive) || (i == plan.stays.len() - 1 && hour == s.leave) || s.spot.inside.is_some() {
+                    // Not at the day's ends.
+                    if (i == 0 && hour == s.arrive) || (i == plan.stays.len() - 1 && hour == s.leave) {
                         continue;
                     }
                     let at = origin + at.as_dvec3();

@@ -456,7 +456,15 @@ impl Villagers {
             }
             avoid::keep_off(town, &near.plans, eye, &mut near.routes, placed, &mut self.scratch);
             for (r, f) in town.residents.iter().zip(placed.iter()) {
-                let Some((f, _)) = f else { continue };
+                let Some((mut f, state)) = *f else { continue };
+                // Going in at a door or coming out, they are indoors while within the walls
+                // they left or are going to, as the player is, rather than only once there
+                // (#204). Others step round them as walking out of doors all the way.
+                if let (State::Going(i, _), None) = (state, f.6) {
+                    let plan = &near.plans[r.n];
+                    let within = |s: &day::Stay| s.spot.inside.filter(|&k| town.plots.get(k).is_some_and(|b| b.holds(f.0)));
+                    f.6 = within(&plan.stays[i]).or_else(|| within(&plan.stays[i + 1]));
+                }
                 // Indoors, only for someone in there with them.
                 if f.6.is_some() && f.6 != indoors {
                     continue;
@@ -484,7 +492,7 @@ impl Villagers {
                                         let k = (t / span).clamp(0.0, 1.0);
                                         motion::Being { facing: f.1, task: None, ease: motion::Ease { into: (4.0 * k * (1.0 - k)).min(1.0), held: f.4 } }
                                     }
-                                    (Some(at), Some(_)) if detour.length() >= m(rejoin::NO_STEP) => {
+                                    (Some(at), Some(_)) if !walking && detour.length() >= m(rejoin::NO_STEP) => {
                                         let into = motion::smooth((t - span) / motion::settling(at)) * was.ease.into;
                                         motion::Being { facing: f.1, task: f.2, ease: motion::Ease { into, held: f.4 } }
                                     }
