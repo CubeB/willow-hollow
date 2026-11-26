@@ -21,6 +21,8 @@ pub mod dress;
 pub mod lanes;
 // What is pinned on its boards (#207).
 pub mod notices;
+// Walking back to the day after a word with the player.
+pub mod rejoin;
 pub mod talk;
 pub mod town;
 #[cfg(test)]
@@ -68,11 +70,11 @@ const GO: f32 = 600.0;
 const WIDEST: f32 = 130.0;
 /// How often the settlements about are looked for, in seconds.
 const EVERY: f32 = 2.0;
-/// How near someone has to be to be greeted, in metres; how long they stop to talk, and
-/// how long they take to get back to what they were doing, in seconds.
+/// How near someone has to be to be greeted, in metres; and how long they stop to talk
+/// when greeted without a talk, in seconds (rejoin.rs says how they get back to what they
+/// were doing).
 pub const GREET_REACH: f32 = 3.0;
 const STOP: f32 = 8.0;
-const EASE: f32 = 2.0;
 /// How fast people are seen to walk, in metres a second: the pace of day.rs at the
 /// default length of day.
 const STEP_SPEED: f32 = 1.3;
@@ -119,6 +121,12 @@ struct Stopped {
     since: f32,
     /// The building they were in, if any.
     inside: Option<usize>,
+    /// Held until let go, while the talk window is open, rather than for [`STOP`].
+    held: bool,
+    /// When they were let go, by the clock that runs while the world's time is held, and
+    /// the gap from where their day had them then to where they stood (rejoin.rs).
+    let_go: Option<f32>,
+    detour: Option<Vec3>,
 }
 
 /// Someone where they are this moment, as drawn.
@@ -179,6 +187,10 @@ pub struct Villagers {
     epoch: u64,
     timer: f32,
     clock: f32,
+    /// A clock that runs on while the world's time is held for a talk (`clock` does
+    /// not), and whether it is held.
+    real: f32,
+    paused: bool,
     stopped: Option<Stopped>,
     /// This frame's figures, nearest the camera first.
     seen: Vec<Figure>,
@@ -248,6 +260,8 @@ impl Villagers {
             epoch: 0,
             timer: 0.0,
             clock: 0.0,
+            real: 0.0,
+            paused: false,
             stopped: None,
             seen: Vec::new(),
             drawn: Drawn::default(),
@@ -312,7 +326,10 @@ impl Villagers {
     /// keeps everyone's day the day it is.
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, dt: f32, world: &GameWorld, at: DVec3, hour: f32, date: f32, year: u32, year_days: f32) {
-        self.clock += dt;
+        self.real += dt;
+        if !self.paused {
+            self.clock += dt;
+        }
         (self.date, self.year_days) = (date, year_days);
         let today = day_number(hour, date, year, year_days);
         while let Ok((town, epoch)) = self.made.try_recv() {
@@ -389,10 +406,13 @@ impl Villagers {
     fn place_all(&mut self, player: DVec3, cam: DVec3, hour: f32) {
         self.seen.clear();
         let reach = m(character::SIGHT);
-        let clock = self.clock;
-        if self.stopped.as_ref().is_some_and(|s| clock - s.since > STOP + EASE) {
-            self.stopped = None;
+        let real = self.real;
+        // A greeting with no talk window lets them go after a while.
+        if let Some(s) = self.stopped.as_mut().filter(|s| !s.held && s.let_go.is_none() && real - s.since > STOP) {
+            s.let_go = Some(real);
         }
+        // Or once well past the longest walk back, if they were never seen to make it.
+        let mut rejoined = self.stopped.as_ref().and_then(|s| s.let_go).is_some_and(|t0| real - t0 > 30.0);
         for near in &mut self.near {
             let town = &near.town;
             let eye = (cam - town.origin).as_vec3();
@@ -406,14 +426,11 @@ impl Villagers {
             for r in &town.residents {
                 let who = Who { cell: town.cell, k: town.k, n: r.n, id: r.id };
                 let mut f = figure(town, &near.plans[r.n], r, hour, eye, &mut near.routes);
-                if let (Some(s), Some((f, state))) = (self.stopped.as_ref().filter(|s| s.who == who), f.as_mut()) {
-                    let t = clock - s.since;
-                    let local = (f.0, f.1);
-                    if t < STOP {
-                        (f.0, f.1, f.2, f.6) = (s.at, s.facing, Some(Task::Talk), s.inside);
-                    } else {
-                        let k = ((t - STOP) / EASE).clamp(0.0, 1.0);
-                        f.0 = s.at.lerp(local.0, k);
+                if let (Some(s), Some((f, state))) = (self.stopped.as_mut().filter(|s| s.who == who), f.as_mut()) {
+                    match s.let_go {
+                        None => (f.0, f.1, f.2, f.6) = (s.at, s.facing, Some(Task::Talk), s.inside),
+                        // Let go, they walk from where they stood back onto their day.
+                        Some(t0) => rejoined = rejoin_figure(s, f, real - t0),
                     }
                     *state = State::Held;
                 }
@@ -434,6 +451,9 @@ impl Villagers {
             }
         }
         self.seen.sort_by(|a, b| a.feet.distance_squared(cam).total_cmp(&b.feet.distance_squared(cam)));
+        if rejoined {
+            self.stopped = None;
+        }
     }
 
     /// Draws everyone in sight at `hour`, seen from `cam` by the player standing at
@@ -448,8 +468,10 @@ impl Villagers {
             let Some(r) = self.near.iter().find(|n| n.town.cell == f.who.cell && n.town.k == f.who.k).and_then(|n| n.town.residents.get(f.who.n)) else { continue };
             let d = f.feet.distance(cam);
             let whole = d < near_m && drawn.near < MOST_NEAR;
+            // The one talking to the player goes on talking while the world's time is held.
+            let clock = if self.stopped.as_ref().is_some_and(|s| s.who == f.who) { self.real } else { self.clock };
             if whole && out.len() - from + FIGURE_BOXES <= MOST_BOXES {
-                draw_one(r, f, self.clock, cam, out);
+                draw_one(r, f, clock, cam, out);
                 drawn.near += 1;
             } else if !whole && drawn.far < MOST_FAR && f.task != Some(Task::Lie) && out.len() - from + FAR_BOXES <= MOST_BOXES {
                 let start = out.len();
@@ -544,8 +566,39 @@ impl Villagers {
         let facing = to.y.atan2(to.x);
         let line = talk::greeting(town, r, met, hour, date);
         let greeting = Greeting { name: r.person.name.clone(), town: town.name.clone(), line };
-        self.stopped = Some(Stopped { who, at, facing, since: self.clock, inside });
+        self.stopped = Some(Stopped { who, at, facing, since: self.real, inside, held: false, let_go: None, detour: None });
         Some(greeting)
+    }
+
+    /// Holds the world's time for a talk with `who` (#204), or with None lets it run on.
+    /// While it is held nobody's day moves on, and the clock their figures are drawn at
+    /// stops too, but for whoever is talking, who stands where they stopped, turned to
+    /// the player. Let go, they walk back onto their day (rejoin.rs).
+    pub fn talking(&mut self, who: Option<Who>) {
+        self.paused = who.is_some();
+        if let Some(s) = &mut self.stopped {
+            if who == Some(s.who) {
+                s.held = true;
+            } else if s.held {
+                s.held = false;
+                s.let_go.get_or_insert(self.real);
+            }
+        }
+    }
+
+    /// What a conversation with `who` draws on, met `met` times before, at `hour` of
+    /// time of year `date` in `year` (talk.rs).
+    pub fn conversation(&self, who: Who, met: u32, hour: f32, date: f32, year: u32) -> Option<talk::Ctx<'_>> {
+        let near = self.near.iter().find(|n| n.town.cell == who.cell && n.town.k == who.k)?;
+        let r = near.town.residents.get(who.n)?;
+        let plan = near.plans.get(who.n)?;
+        let here = match (self.stopped.as_ref().filter(|s| s.who == who), self.seen.iter().find(|f| f.who == who)) {
+            (Some(s), _) => s.at,
+            (None, Some(f)) => (f.feet - near.town.origin).as_vec3(),
+            (None, None) => plan.stays.first()?.spot.at,
+        };
+        let day = day_number(hour, date, year, self.year_days);
+        Some(talk::Ctx { town: &near.town, r, plan, day, hour, date, year, year_days: self.year_days, met, here })
     }
 
     /// Who is about at `hour`, for the console: the settlement nearest `at`, how many of
@@ -722,6 +775,21 @@ pub(crate) fn figure(town: &Town, plan: &Plan, r: &Resident, hour: f32, eye: Vec
             Some(((feet, way.y.atan2(way.x), None, along / m(STEP), carried, false, inside), State::Going(i, along)))
         }
     }
+}
+
+/// Puts `f`, where their day has them, on their way back to it from where `s` stood
+/// them, `t` seconds after they were let go; true once they are back.
+fn rejoin_figure(s: &mut Stopped, f: &mut Placed, t: f32) -> bool {
+    let walking = f.2.is_none();
+    let detour = *s.detour.get_or_insert(s.at - f.0);
+    let k = t / rejoin::span(detour, walking);
+    f.1 = rejoin::facing(detour, s.facing, f.1, walking, k);
+    f.0 += rejoin::offset(detour, k);
+    // Back to a spot, they walk there, their legs going with the ground covered.
+    if !walking && detour.length() >= m(rejoin::NO_STEP) && k < 1.0 {
+        (f.2, f.3, f.5) = (None, detour.length() * rejoin::ease(k) / m(STEP), false);
+    }
+    k >= 1.0
 }
 
 /// The pose of `f`, someone of `r`, at `clock` seconds.

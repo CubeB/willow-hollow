@@ -143,7 +143,8 @@ The windows can be put on a shot too: `--pack` for the pack, and `--journal [PAG
 the journal open at `finds`, `places`, `walk`, `camps` or `days`. A screenshot reads no save, so
 the journal shown is one written up as if after a walk to the sixteen named places
 nearest the camera; `--journal-fill N` changes how many, and `--journal-fill 0` shows a
-journal with nothing in it yet. In a live run, `RUST_LOG=info,game::journal=debug` logs
+journal with nothing in it yet. `--talk` opens the talk window with whoever of a settlement is nearest the
+camera, and `--talk N` has the Nth thing on its list said, to see the answer. In a live run, `RUST_LOG=info,game::journal=debug` logs
 each line as the journal writes it.
 
 **Frame timing.** Flies a fixed path and logs where each frame's time went, on the CPU

@@ -8,6 +8,8 @@ mod character;
 mod chimneys;
 mod commands;
 mod crows;
+// Talking with the people of the settlements, the world's time held (#204).
+mod dialogue;
 mod editor;
 mod env;
 mod fallen;
@@ -173,6 +175,9 @@ struct Options {
     /// Read the board the camera looks at on a screenshot (`--read`, or the `read`
     /// command): its page is shown over the view (#207).
     shot_read: bool,
+    /// Talk with whoever of a settlement is nearest on a screenshot (`--talk`): the talk
+    /// window over the view, and with Some(n) the nth thing to say said (#204).
+    shot_talk: Option<Option<usize>>,
     /// Make camp ahead of the camera before a screenshot: a fire in this state.
     shot_camp: Option<u8>,
     /// A stick of incense in this state (burning or burnt) in the burner of the shrine
@@ -259,6 +264,7 @@ impl Default for Options {
             shot_prompt: None,
             shot_greet: false,
             shot_read: false,
+            shot_talk: None,
             shot_camp: None,
             shot_incense: None,
             camp_ahead: CAMP_AHEAD,
@@ -379,6 +385,8 @@ Options hold for one run. Settings and your place in each world are saved betwee
                         camera
   --journal-fill N      with --journal, a walk to the N nearest places (default 16; 0 for
                         a journal with nothing in it yet)
+  --talk [N]            talk with whoever of a settlement is nearest on a screenshot: the
+                        talk window over the view, and with N the Nth thing to say said
   --bigmap KM           draw the large map, KM across, on a screenshot
   --bigmap-turn YAW,PITCH  with --bigmap, the large map turned YAW and tilted PITCH degrees
                         (as a right drag would; the map opens at about -17,49)
@@ -530,6 +538,10 @@ fn parse_args() -> Result<Options> {
             "--bed" => o.bed = true,
             "--lantern" => o.shot_lantern = true,
             "--read" => o.shot_read = true,
+            "--talk" => {
+                let n = args.next_if(|v| !v.starts_with("--"));
+                o.shot_talk = Some(n.map(|n| n.parse::<usize>()).transpose()?);
+            }
             "--crows" => {
                 let how = value()?;
                 if !commands::CROWS.contains(&how.as_str()) {
@@ -1191,6 +1203,9 @@ struct Running {
     notice: Option<(String, f32)>,
     /// A board being read (#207), and where the player stood to read it.
     reading: Option<(reading::Page, DVec3)>,
+    /// A talk with someone of a settlement (#204): while it is open the world's time is
+    /// held.
+    talk: Option<dialogue::Talk>,
     /// What has been set down in this world: flowers, sticks, fires.
     placed: placed::Placed,
     /// The thing set down that is within reach, if one is; looked for with `within_reach`.
@@ -1509,6 +1524,7 @@ impl Running {
             reach_timer: 0.0,
             notice: None,
             reading: None,
+            talk: None,
             placed,
             thing_near: None,
             embers: Vec::new(),
@@ -2230,9 +2246,57 @@ impl Running {
         let met = self.journal.met(&key, &name);
         let Some(said) = self.villagers.greet(who, feet, met, self.env.time, self.env.date) else { return false };
         self.journal.meet(&key, &said.name, &said.town);
-        log::info!("{} of {}: {}", said.name, said.town, said.line);
-        self.notice = Some((format!("{}:  {}", said.name, said.line), 7.0));
+        // A talk, the world's time held while it lasts.
+        let (hour, date, year) = (self.env.time, self.env.date, self.env.year);
+        match self.villagers.conversation(who, met, hour, date, year).map(|c| dialogue::Talk::open(&c, who, &said.name)) {
+            Some(talk) => {
+                log::info!("talking: {}", talk.text());
+                // Turned to look at them, a little up into their face.
+                if let Some(f) = self.villagers.seen().iter().find(|f| f.who == who) {
+                    let to = f.feet + DVec3::new(0.0, m64(1.45), 0.0) - self.player.eye();
+                    self.camera.yaw = (to.z.atan2(to.x) as f32).rem_euclid(std::f32::consts::TAU);
+                    self.camera.pitch = (to.y.atan2(to.x.hypot(to.z)) as f32).clamp(-0.6, 0.6);
+                }
+                self.talk = Some(talk);
+                self.villagers.talking(Some(who));
+                self.want_grab = false;
+                self.set_grab(false);
+            }
+            None => {
+                log::info!("{} of {}: {}", said.name, said.town, said.line);
+                self.notice = Some((format!("{}:  {}", said.name, said.line), 7.0));
+            }
+        }
         true
+    }
+
+    /// Says the `k`th thing (from 0) in the talk going on: taking leave ends it, with
+    /// their last word along the foot of the view.
+    fn choose_talk(&mut self, k: usize) {
+        let Some(mut talk) = self.talk.take() else { return };
+        let met = talk.met;
+        let (hour, date, year) = (self.env.time, self.env.date, self.env.year);
+        let Some(c) = self.villagers.conversation(talk.who, met, hour, date, year) else { return self.end_talk(None) };
+        let going = !talk.choose(&c, k);
+        log::info!("talking: {}", talk.text());
+        if going {
+            let word = format!("{}:  {}", talk.name, talk.said);
+            self.end_talk(Some(word));
+        } else {
+            self.talk = Some(talk);
+        }
+    }
+
+    /// Ends the talk going on, with `word` along the foot of the view: the world's time
+    /// runs on, and they walk back to their day.
+    fn end_talk(&mut self, word: Option<String>) {
+        self.talk = None;
+        self.villagers.talking(None);
+        if let Some(word) = word {
+            self.notice = Some((word, 4.0));
+        }
+        self.want_grab = true;
+        self.set_grab(true);
     }
 
     /// Counts the steps taken, one each stride, playing a footstep for each and a
@@ -2419,8 +2483,15 @@ impl Running {
         self.sub.lap(3);
         self.cpu.lap(1);
 
+        // A talk ends if whoever it was with is no longer about, or the player has left the ground.
+        if self.talk.as_ref().is_some_and(|t| self.villagers.resident(t.who).is_none() || !self.walking || self.player.mode != Mode::Walk) {
+            self.end_talk(None);
+        }
+        // While talking, the world waits (#204): the day, the weather and what lives in
+        // it hold still, and take up again where they were.
+        let world_dt = if self.talk.is_some() { 0.0 } else { dt };
         // The day turns.
-        let mut days = if self.settings.day_minutes > 0.0 { dt / (self.settings.day_minutes * 60.0) } else { 0.0 };
+        let mut days = if self.settings.day_minutes > 0.0 { world_dt / (self.settings.day_minutes * 60.0) } else { 0.0 };
         // A rest wears off with the hours up and about, not those slept or sat by a fire.
         if self.rest.is_none() {
             self.rested.pass(days * 24.0);
@@ -2476,7 +2547,7 @@ impl Running {
         // (And in the cold biomes all winter, whatever lies.)
         let cold = self.warmth < 0.0 && season::snow_cover(self.env.date) > 0.5;
         self.weather.snowy = if cold { 1.0 } else { ((white - 0.1) / 0.1).clamp(0.0, 1.0) };
-        self.weather.update(dt, days, self.env.date, self.settings.year_days, self.warmth, self.settings.seed);
+        self.weather.update(world_dt, days, self.env.date, self.settings.year_days, self.warmth, self.settings.seed);
         self.warmth += (season::warmth(self.biome) - self.warmth) * (1.0 - (-0.4 * dt).exp());
         // The air changes more slowly than the ground: haze does not end at a biome's edge.
         self.humidity += (season::humidity(self.biome) - self.humidity) * (1.0 - (-0.08 * dt).exp());
@@ -2552,10 +2623,10 @@ impl Running {
             rain: self.weather.now.rain,
             land: &|x, z| particles::land_under(&self.world, x, z),
         };
-        self.crows.update(dt, &around);
+        self.crows.update(world_dt, &around);
         let here = if self.walking { self.player.eye() } else { self.camera.pos };
         self.animals.set_time(animals::herd::Time { day: villagers::day_number(self.env.time, self.env.date, self.env.year, self.settings.year_days), hour: self.env.time, sunset: villagers::day::sunset(self.env.date) });
-        self.animals.update(dt, here);
+        self.animals.update(world_dt, here);
         self.sub.lap(20);
         self.update_footsteps(dt);
         self.sub.lap(8);
@@ -2718,6 +2789,7 @@ impl Running {
             _ if !self.walking => None,
             Mode::Boat => Some("E to go ashore   W to sail   Shift for full sail".into()),
             Mode::Walk if self.fleet.nearest(self.player.pos, BOARD_REACH).is_some() => Some("E to board the boat".into()),
+            _ if self.talk.is_some() => None,
             _ if self.reading.is_some() => Some("E to put it down".into()),
             _ if self.notice.is_some() => self.notice.as_ref().map(|n| n.0.clone()),
             _ => {
@@ -2734,6 +2806,7 @@ impl Running {
         let (pack, pack_view, pack_open) = (&mut self.pack, &mut self.pack_view, self.pack_open);
         let (journal, journal_view, journal_open) = (&self.journal, &mut self.journal_view, self.journal_open);
         let page = self.reading.as_ref().map(|r| &r.0);
+        let (talk, mut talk_picked) = (self.talk.as_ref(), None);
         let mut time = self.env.time;
         let mut date = self.env.date;
         let mut settings = self.settings;
@@ -2754,6 +2827,8 @@ impl Running {
                     let_go = inventory::show(ctx, pack, pack_view);
                 } else if journal_open {
                     journal::show(ctx, journal, journal_view);
+                } else if let Some(talk) = talk.filter(|_| !map_open) {
+                    talk_picked = dialogue::show(ctx, talk);
                 } else if console.open {
                     console.show(ctx);
                 } else if let Some(page) = page.filter(|_| !map_open) {
@@ -2763,7 +2838,7 @@ impl Running {
                 }
                 // The hotbar is always there, but for the menu, the map and the pack
                 // (which shows it among its own slots).
-                if !show_menu && !pack_open && !map_open {
+                if !show_menu && !pack_open && !map_open && talk.is_none() {
                     inventory::hotbar(ctx, pack, hand_word.as_ref().map(|(text, shown)| (text.as_str(), *shown)));
                 }
                 if let Some(text) = prompt {
@@ -2828,6 +2903,9 @@ impl Running {
         }
         for stack in let_go {
             self.set_down(stack);
+        }
+        if let Some(k) = talk_picked {
+            self.choose_talk(k);
         }
         // Incense made in the pack, the first of it written in the journal (#40).
         if self.pack.count("incense") > incense_before {
@@ -2895,6 +2973,8 @@ impl ApplicationHandler for App {
         {
             if r.console.open {
                 r.set_console(false);
+            } else if r.talk.is_some() {
+                r.choose_talk(r.talk.as_ref().map_or(0, |t| t.choices.len().saturating_sub(1)));
             } else if r.map.open {
                 r.set_map(false);
             } else if r.pack_open {
@@ -2985,7 +3065,7 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } if !r.grabbed && !r.show_settings && !r.pack_open && !r.journal_open && !r.console.open => {
+            } if !r.grabbed && !r.show_settings && !r.pack_open && !r.journal_open && !r.console.open && r.talk.is_none() => {
                 r.want_grab = true;
                 r.set_grab(true);
             }
@@ -3020,6 +3100,12 @@ impl ApplicationHandler for App {
                             r.window.set_fullscreen(fullscreen(r.settings.fullscreen));
                         } else if r.show_settings {
                             // The rest of the keyboard is for playing.
+                        } else if r.talk.is_some() {
+                            // And while talking, the window's: its number keys choose what
+                            // to say, and E takes leave as Esc does.
+                            if code == KeyCode::KeyE && !event.repeat {
+                                r.choose_talk(r.talk.as_ref().map_or(0, |t| t.choices.len().saturating_sub(1)));
+                            }
                         } else if code == KeyCode::KeyM && !event.repeat && !r.pack_open && !r.journal_open {
                             r.set_map(!r.map.open);
                         } else if code == KeyCode::KeyN && !event.repeat {
@@ -3540,6 +3626,27 @@ fn main() -> Result<()> {
                 None => log::warn!("greet: nobody of a settlement in sight"),
             }
         }
+        // Or talked with, the talk window over the view (#204).
+        let mut talked = None;
+        if let Some(said) = opts.shot_talk {
+            let nearest = folk.seen().iter().filter(|f| f.task != Some(character::Task::Lie)).min_by(|a, b| a.feet.distance(foot).total_cmp(&b.feet.distance(foot))).map(|f| f.who);
+            match nearest.and_then(|who| Some((who, folk.greet(who, foot, 0, env.time, env.date)?))) {
+                Some((who, greeting)) => {
+                    folk.talking(Some(who));
+                    if let Some(c) = folk.conversation(who, 0, env.time, env.date, env.year) {
+                        let mut talk = dialogue::Talk::open(&c, who, &greeting.name);
+                        if let Some(n) = said {
+                            talk.choose(&c, n.saturating_sub(1));
+                        }
+                        log::info!("talking: {}", talk.text());
+                        talked = Some(talk);
+                    }
+                    props.truncate(before);
+                    folk.draw(foot, camera.pos, env.time, &mut props);
+                }
+                None => log::warn!("talk: nobody of a settlement in sight"),
+            }
+        }
         // The board the camera looks at, read, its page over the view (#207).
         let mut read_page = None;
         // What it marks on the map, for a shot of the map as well: the country the
@@ -3716,7 +3823,9 @@ fn main() -> Result<()> {
             if text && let Some(page) = &read_page {
                 overlay::draw_headless(&gpu, encoder, view, format, opts.size, |ctx| reading::show(ctx, page));
             }
-            if text && let Some(line) = prompt.as_ref().or(greeted.as_ref()) {
+            if text && let Some(talk) = &talked {
+                overlay::draw_headless(&gpu, encoder, view, format, opts.size, |ctx| { dialogue::show(ctx, talk); });
+            } else if text && let Some(line) = prompt.as_ref().or(greeted.as_ref()) {
                 overlay::draw_headless(&gpu, encoder, view, format, opts.size, |ctx| overlay::bottom_line(ctx, "prompt", line, 112.0, egui::Color32::from_gray(235)));
             }
             if text && console.open {

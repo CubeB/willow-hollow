@@ -1166,3 +1166,147 @@ fn nobody_in_a_crowd_stands_in_the_way_of_the_others() {
     }
     assert!(near.is_empty(), "{}", near.join("; "));
 }
+
+#[test]
+fn every_talk_line_fills() {
+    for name in talk::TALK_SECTIONS {
+        let lines = talk::lines_of(name);
+        assert!(!lines.is_empty(), "lines.txt has no [{name}]");
+        for l in lines {
+            assert_eq!(l.matches('{').count(), l.matches('}').count(), "{l}");
+        }
+    }
+}
+
+/// Everything someone of `town` says to every topic at `hour` on `day`, met `met` times.
+fn talk_of<'a>(town: &'a Town, plans: &'a [day::Plan], n: usize, day: i64, hour: f32, met: u32) -> (talk::Ctx<'a>, Vec<(talk::Topic, String)>) {
+    let (plan, r) = (&plans[n], &town.residents[n]);
+    let here = plan.stays[match plan.now(hour) {
+        Now::At(i) => i,
+        Now::Walking(i, _) => i,
+    }]
+    .spot
+    .at;
+    let year_days = crate::season::DEFAULT_YEAR_DAYS;
+    let date = (day as f32 / year_days).fract();
+    let c = talk::Ctx { town, r, plan, day, hour, date, year: 2, year_days, met, here };
+    let mut said = vec![(talk::Topic::Doing, c.opening())];
+    for (topic, _) in c.topics(n) {
+        said.push((topic, c.answer(topic)));
+    }
+    (c, said)
+}
+
+#[test]
+fn what_people_say_fills_and_keeps_to_their_day() {
+    for town in towns() {
+        for day in [WORKDAY, WORKDAY + 3, WORKDAY + 5] {
+            let plans = plans_of(town, day);
+            for n in (0..town.residents.len()).step_by(3).take(30) {
+                for hour in [7.5, 10.0, 13.0, 16.5, 19.5] {
+                    let (c, said) = talk_of(town, &plans, n, day, hour, (n % 6) as u32);
+                    for (topic, line) in &said {
+                        assert!(!line.contains('{') && !line.contains('}'), "{topic:?}: {line}");
+                        assert!(!line.to_lowercase().contains("the the "), "{topic:?}: {line}");
+                        assert!(line.len() > 3, "{topic:?}: '{line}'");
+                    }
+                    // Where they say they are is where their day has them now.
+                    let plan = &plans[n];
+                    if let Now::At(i) = plan.now(hour)
+                        && c.r.role != town::Role::Visitor
+                        && c.r.person.age != crate::people::Age::Child
+                    {
+                        let place = c.spoken(&plan.stays[i]);
+                        let doing = &said.iter().find(|s| s.0 == talk::Topic::Doing).unwrap().1;
+                        let named = said[0].1.contains(&place) || doing.contains(&place) || doing.contains("since") || doing.contains("till") || doing.contains("until");
+                        assert!(named, "{} at {place} at {hour}: '{doing}'", c.r.person.name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_market_and_the_festivals_are_counted_from_the_calendar() {
+    let town = towns().iter().find(|t| !t.market.is_empty()).expect("no market anywhere");
+    let year_days = crate::season::DEFAULT_YEAR_DAYS;
+    // A day that is not market day says how far off the next is, in days.
+    let day = (WORKDAY..WORKDAY + 60).find(|&d| !town.market_on(d) && worldgen::settlements::calendar::festival_on(d, year_days).is_none()).expect("no such day");
+    let next = (1..60).find(|&n| town.market_on(day + n)).unwrap();
+    let plans = plans_of(town, day);
+    let n = town.residents.iter().position(|r| r.person.age == crate::people::Age::Adult && r.role != town::Role::Visitor).unwrap();
+    let (c, _) = talk_of(town, &plans, n, day, 11.0, 1);
+    let said = c.answer(talk::Topic::Day);
+    assert!(said.contains(&talk::days_ahead(next)), "{said} (market in {next})");
+    // And it has a festival coming or gone, counted in days.
+    assert!(["Midsummer", "Midwinter"].iter().any(|f| said.contains(f)), "{said}");
+}
+
+#[test]
+fn a_talk_holds_them_and_after_it_they_walk_back_without_a_jump() {
+    let town = &towns()[0];
+    let mut v = Villagers::new();
+    v.add(Town::build(continent(), SEED, (0, 0), town.k).unwrap(), WORKDAY, 0);
+    // Someone walking at some hour, greeted by a player beside them.
+    let plans = plans_of(town, WORKDAY);
+    let (n, hour) = (8..18)
+        .flat_map(|h| (0..town.residents.len()).map(move |n| (n, h as f32 + 0.3)))
+        .find(|&(n, h)| matches!(plans[n].now(h), Now::Walking(..)) && matches!(plans[n].now(h + 0.05), Now::Walking(..)) && town.residents[n].role != town::Role::Visitor)
+        .expect("nobody walking");
+    let mut out = Vec::new();
+    let mut look = |v: &mut Villagers, hour: f32, feet: DVec3| {
+        v.draw(feet, feet + DVec3::Y * m(1.6) as f64, hour, &mut out);
+        v.seen().iter().find(|f| f.who.n == n).map(|f| f.feet)
+    };
+    // Find them, and stand beside them.
+    let centre = town.origin + town.centre.as_dvec3();
+    look(&mut v, hour, centre);
+    let mut routes = Routes::new();
+    let (f, _) = figure(town, &plans[n], &town.residents[n], hour, town.centre, &mut routes).unwrap();
+    let feet = town.origin + (f.0 + Vec3::new(1.5, 0.0, 0.0)).as_dvec3();
+    // The date and year that make the day the one their plans are for.
+    let year_days = crate::season::DEFAULT_YEAR_DAYS;
+    let when = |hour: f32| {
+        let t = (WORKDAY as f64 + hour as f64 / 24.0) / year_days as f64;
+        (t.fract() as f32, t.floor() as u32)
+    };
+    let at = look(&mut v, hour, feet).expect("not seen");
+    let who = v.seen().iter().find(|f| f.who.n == n).unwrap().who;
+    v.greet(who, feet, 0, hour, 0.3).unwrap();
+    v.talking(Some(who));
+    // Held, they stand where they were, however long the talk; and the world's time is
+    // the game's to hold, so the hour passed in stays the same.
+    let world = GameWorld::with_config(SEED, SimConfig { size: 256 });
+    let (date, year) = when(hour);
+    for _ in 0..200 {
+        v.update(0.05, &world, feet, hour, date, year, year_days);
+    }
+    assert!(v.clock < 1e-6 && v.real > 9.0, "the world's clock ran on while talking");
+    let held = look(&mut v, hour, feet).unwrap();
+    assert!(held.distance(at) < 1e-3);
+    assert_eq!(v.seen().iter().find(|f| f.who.n == n).unwrap().task, Some(Task::Talk));
+    // Let go after some minutes of the day have gone by, they come back onto their day a
+    // step at a time, never more than a brisk walk a frame.
+    v.talking(None);
+    let later = hour + 0.05;
+    let dt = 1.0 / 60.0;
+    let mut was = held;
+    let mut most: f64 = 0.0;
+    for k in 0..(20.0 / dt) as usize {
+        let (date, year) = when(later);
+        v.update(dt, &world, feet, later, date, year, year_days);
+        let now = look(&mut v, later, feet).expect("lost sight of them");
+        most = most.max(now.distance(was) / dt as f64 / m(1.0) as f64);
+        was = now;
+        if v.stopped.is_none() {
+            assert!(k > 10, "back at once");
+            break;
+        }
+    }
+    assert!(v.stopped.is_none(), "never back on their day");
+    assert!(most < 2.0, "they moved at {most:.2} m/s getting back");
+    // And are where their day has them.
+    let (f, _) = figure(town, &plans[n], &town.residents[n], later, (feet - town.origin).as_vec3(), &mut Routes::new()).unwrap();
+    assert!(was.distance(town.origin + f.0.as_dvec3()) < m(1.0) as f64);
+}

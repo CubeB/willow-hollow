@@ -94,7 +94,7 @@ The first launch takes a few seconds, because the starting continent has to be s
 | Shift | Sprint |
 | Space | Jump, or swim up |
 | G, or Space in mid-air | Open or fold the glider. Look down to dive, up to slow down |
-| E | Pick what's in front of you (a flower, sticks lying under the trees, or resin on a pine), light a fire or a stick of incense at a shrine, rest by a fire or sleep in a tavern bed, greet someone, read a notice board, or get in or out of a boat at a landing. W sails, Shift for full sail |
+| E | Pick what's in front of you (a flower, sticks lying under the trees, or resin on a pine), light a fire or a stick of incense at a shrine, rest by a fire or sleep in a tavern bed, talk with someone (the world waits while you do; a number or a click says what to say, Esc takes your leave), read a notice board, or get in or out of a boat at a landing. W sails, Shift for full sail |
 | 1 to 7, or the wheel | Choose which slot of the hotbar is in your hand |
 | Right click | Use what's in your hand where you're looking: lay a fire with three sticks, light incense at a shrine's burner, or set a thing down |
 | Left click | Pick up what was set down, such as a flower. Put out a fire that's burning, or take apart one that isn't for what's left of its sticks |
