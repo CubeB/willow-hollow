@@ -307,21 +307,24 @@ fn ribbon(town: &Town, w: &When, k: usize, b: &mut Boxes) {
     const CELL: f32 = 1.0 / voxel::mesh::CELLS as f32;
     let h = hash2(town.seed ^ 0x7e1b, k as i32, 5);
     let colour = faded(rgb(BRIGHT[(h % BRIGHT.len() as u32) as usize]), w.date);
-    let knot = town.knots[k];
-    let a = unit(h) * std::f32::consts::TAU;
-    // Beside the old ribbon, on the grid of cells it is tied to.
-    let top = ((knot + Vec3::new(a.cos(), 0.0, a.sin()) * 0.22) / CELL).round() * CELL;
-    let cells = 3 + (unit(hash2(h, 1, 7)) * 3.0) as usize;
-    // It sways a little on its own, from its knot.
+    // In the place the world left for it beside the old one, a cell clear of it and of
+    // the tree, on the grid of cells it is tied to (#207).
+    let cells_of = |v: Vec3| (v * voxel::mesh::CELLS as f32).round().as_ivec3();
+    let (corner, along_z) = worldgen::settlements::tree::fresh(cells_of(town.knots[k]));
+    let (wide, thin) = if along_z { (Vec3::Z, Vec3::X) } else { (Vec3::X, Vec3::Z) };
+    let top = corner.as_vec3() * CELL + wide * CELL + thin * CELL * 0.5;
+    let cells = 3 + (unit(hash2(h, 1, 7)) * (worldgen::settlements::tree::FRESH_LONGEST - 2) as f32) as usize;
+    // It sways a little on its own, from its knot, never as far as the cell between it
+    // and the old one.
     let t = w.clock * (0.9 + 0.4 * unit(h >> 3)) + unit(h >> 7) * 6.0;
-    // Square to the grid, along x or z.
-    let yaw = if h & 0x100 == 0 { 0.0 } else { std::f32::consts::FRAC_PI_2 };
+    // Square to the grid, its own x along its two cells.
+    let yaw = if along_z { std::f32::consts::FRAC_PI_2 } else { 0.0 };
     let (s, c) = yaw.sin_cos();
     let mut at = top;
     for i in 0..cells {
         // Each cell further down swings further, and a little after the one above.
         let lag = i as f32 * 0.5;
-        let (p, r) = (0.10 * (t - lag).sin() * (1.0 + 0.3 * i as f32), 0.07 * ((t - lag) * 1.3 + 1.0).sin() * (1.0 + 0.3 * i as f32));
+        let (p, r) = (0.05 * (t - lag).sin() * (1.0 + 0.2 * i as f32), 0.05 * ((t - lag) * 1.3 + 1.0).sin() * (1.0 + 0.2 * i as f32));
         // The cell's middle, hung from the foot of the one above: roll about z, pitch
         // about x, then yaw, as the shader turns a box about its middle.
         let v = Vec3::new(CELL * 0.5 * r.sin(), -CELL * 0.5 * r.cos(), 0.0);

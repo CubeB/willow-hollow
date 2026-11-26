@@ -267,6 +267,9 @@ const LANTERN_ROOM: i32 = 12;
 /// How long a ribbon tied on the tree hangs, in cells, from the shortest to the longest.
 const RIBBON_SHORTEST: i32 = 4;
 const RIBBON_LONG: i32 = 7;
+/// The longest the fresh ribbon tied beside each at a festival hangs, in cells (see
+/// [`fresh`]); `villagers::dress` in the game draws it.
+pub const FRESH_LONGEST: i32 = 5;
 /// The colours the ribbons are dyed: madder red, woad blue, weld yellow, and undyed.
 const DYES: [Voxel; 4] = [mat::CLOTH_RED, mat::CLOTH_BLUE, mat::CLOTH_YELLOW, mat::CLOTH_PALE];
 /// The flowers left in season: each comes and goes with its own months.
@@ -440,6 +443,29 @@ pub fn dress(lib: &Library, tree: &Placement, origin: (i32, i32), ground: impl F
     Dressing { fine, ring, knots, spare }
 }
 
+/// Where the fresh ribbon of a festival is tied beside the one at `knot` (as
+/// [`Dressing::knots`] has it): the corner of its top cell at its low x and low z side,
+/// and whether it runs two cells along z rather than along x. It hangs up to
+/// [`FRESH_LONGEST`] cells, a cell clear of the old one, parallel to it, and as clear of
+/// the tree, which [`dress`] left room for.
+///
+/// Where it goes is read from the knot itself. Each ribbon is two cells across, its low
+/// side a cell or two cells into its voxel (1 or 2 of [`CELLS`]), and one thick at the
+/// edge of its voxel (0 or 3). Under a limb it is at the low edge (0), with a cell of
+/// room and then the fresh one beyond. Round a trunk it is across at 2: at 3 the fresh
+/// one goes between it and the bark, at 0 likewise from the other side, and the fresh
+/// one hangs from under the band that ties the old one in to the bark.
+pub fn fresh(knot: IVec3) -> (IVec3, bool) {
+    let (x, z) = (knot.x.rem_euclid(CELLS), knot.z.rem_euclid(CELLS));
+    // The thin way is the one at an edge of the voxel.
+    let along_z = matches!(x, 0 | 3) && !matches!(z, 0 | 3);
+    let (thin, across) = if along_z { (x, z) } else { (z, x) };
+    let step = if thin == 0 { 2 } else { -2 };
+    let girdle = across == 2;
+    let by = if along_z { IVec3::new(step, 0, 0) } else { IVec3::new(0, 0, step) };
+    (knot + by - IVec3::Y * girdle as i32, along_z)
+}
+
 /// Lays the offerings at the foot of the tree, on the trodden ground between its roots:
 /// bowls of grain or berries, candles burnt down, little carved figures, stones piled one
 /// on another, and flowers in season.
@@ -609,30 +635,57 @@ fn ribbons(
         under.push(((q.y - g) as f32 + unit(h) * 6.0, q, h));
     }
     under.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1.x, a.1.y, a.1.z).cmp(&(b.1.x, b.1.y, b.1.z))));
+    // Whether the voxels by a ribbon hanging in column `(vx, vz)` from `top` (a voxel
+    // level) down `cells` are all clear of the tree: its own, and those `about` it that
+    // it or the fresh one beside it comes within a cell of. A ribbon steps out downwind a
+    // little, so it is kept a cell from bark and leaves, never against them or through
+    // them (#207).
+    let clear = |vx: i32, vz: i32, top: i32, cells: i32, about: [IVec3; 3]| {
+        let bottom = (top * CELLS - cells).div_euclid(CELLS);
+        (bottom..top).all(|y| about.iter().all(|&d| !taken(IVec3::new(vx, y, vz) + d)))
+    };
     let mut knots: Vec<IVec3> = Vec::new();
-    let tie = |knot: IVec3, along_x: bool, h: u32, out: &mut Vec<PlantBox>, knots: &mut Vec<IVec3>| {
-        // A short strip of a few cells, a hand or two long, so it reads as tied cloth at
-        // the grid of the world rather than a long sheet streaming (#207).
+    // What the ribbons tied so far and their fresh ones take, low and high corners in
+    // cells: each new pair is kept a cell clear of them all.
+    let mut held: Vec<(IVec3, IVec3)> = Vec::new();
+    // Ties one on at `knot`, two cells wide along z if `along_z`: a short strip of a few
+    // cells, a hand or two long, so it reads as tied cloth at the grid of the world
+    // rather than a long sheet streaming, and stiff, stepping out a little in the wind
+    // rather than bending (#207). There must be room below for the fresh ribbon tied
+    // beside it at a festival too (see [`fresh`]).
+    let tie = |knot: IVec3, along_z: bool, h: u32, about: [IVec3; 3], out: &mut Vec<PlantBox>, knots: &mut Vec<IVec3>, held: &mut Vec<(IVec3, IVec3)>| {
         let room = room(knot);
-        let length = (RIBBON_SHORTEST + (h >> 8) as i32 % (RIBBON_LONG - RIBBON_SHORTEST + 1)).min(room).min(cloth::RIBBON_LONGEST);
-        if length < RIBBON_SHORTEST {
-            return;
+        if room < FRESH_LONGEST + 1 {
+            return false;
         }
+        let length = (RIBBON_SHORTEST + (h >> 8) as i32 % (RIBBON_LONG - RIBBON_SHORTEST + 1)).min(room);
+        let v = knot.div_euclid(IVec3::splat(CELLS));
+        if !clear(v.x, v.z, knot.y.div_euclid(CELLS), length.max(FRESH_LONGEST + 1), about) {
+            return false;
+        }
+        let wide = if along_z { IVec3::new(1, 0, 2) } else { IVec3::new(2, 0, 1) };
+        let new = fresh(knot).0;
+        let pair = [(knot - IVec3::Y * length, knot + wide), (new - IVec3::Y * FRESH_LONGEST, new + wide)];
+        let near = |(a, b): (IVec3, IVec3), (c, d): (IVec3, IVec3)| (0..3).all(|i| c[i] <= b[i] && a[i] <= d[i]);
+        if pair.iter().any(|&p| held.iter().any(|&q| near(p, q))) {
+            return false;
+        }
+        held.extend(pair);
         let dye = DYES[(h >> 4) as usize % DYES.len()];
-        out.extend(cloth::ribbon(knot, length, dye, if along_x { 0 } else { 1 }));
+        out.extend(cloth::hanging(knot, 2, length, along_z, 1, |_, _| Some(dye)));
         knots.push(knot);
+        true
     };
     for &(_, q, h) in &under {
         if knots.len() == want {
             break;
         }
-        if knots.iter().any(|k| (k.div_euclid(IVec3::splat(CELLS)) - q).as_vec3().length() < 1.2) {
-            continue;
-        }
-        // Two cells wide along x or z, anywhere under the voxel it fits.
-        let along_x = h & 1 == 0;
-        let (ox, oz) = if along_x { ((h >> 2) as i32 % 3, (h >> 5) as i32 % 4) } else { ((h >> 2) as i32 % 4, (h >> 5) as i32 % 3) };
-        tie(IVec3::new(q.x * CELLS + ox, q.y * CELLS, q.z * CELLS + oz), along_x, h, out, &mut knots);
+        // Two cells wide along x or z under the middle of the voxel, a cell in from its
+        // sides, at the side of it that leaves room for the fresh ribbon beside it.
+        let along_z = h & 1 != 0;
+        let knot = if along_z { IVec3::new(q.x * CELLS, q.y * CELLS, q.z * CELLS + 1) } else { IVec3::new(q.x * CELLS + 1, q.y * CELLS, q.z * CELLS) };
+        let thin = if along_z { IVec3::X } else { IVec3::Z };
+        tie(knot, along_z, h, [IVec3::ZERO, thin, -thin], out, &mut knots, &mut held);
     }
     if !knots.is_empty() {
         // The places left under the limbs, for a festival's lanterns: room for one to
@@ -658,9 +711,9 @@ fn ribbons(
     // tie on there, the ribbon flat against it.
     let g = at.y - 1;
     let y = g + GIRDLE;
-    let sides = [(IVec3::X, false), (IVec3::NEG_X, false), (IVec3::Z, true), (IVec3::NEG_Z, true)];
+    let sides = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
     for k in 0..want {
-        let (out_dir, along_x) = sides[k % 4];
+        let out_dir = sides[k % 4];
         let across = IVec3::new(out_dir.z, 0, out_dir.x);
         let off = [0, -1, 1][(k / 4) % 3] * (radius * 0.5).round() as i32;
         let from = IVec3::new(centre.x.floor() as i32, y, centre.y.floor() as i32) + across * off;
@@ -668,14 +721,29 @@ fn ribbons(
             continue;
         };
         let face = from + out_dir * d;
-        if taken(face + out_dir) || taken(face + out_dir + IVec3::Y) {
+        let hung = face + out_dir;
+        if taken(hung) || taken(hung + IVec3::Y) || knots.iter().any(|k| k.div_euclid(IVec3::splat(CELLS)) == hung) {
             continue;
         }
-        // The cell against the face, at the top of the air beside it.
-        let side = |c: i32, o: i32| if o > 0 { (c + 1) * CELLS } else if o < 0 { c * CELLS - 1 } else { c * CELLS + 1 };
-        let knot = IVec3::new(side(face.x, out_dir.x), (y + 1) * CELLS, side(face.z, out_dir.z));
+        // In the voxel out from the bark, a cell clear of it and of the fresh ribbon that
+        // goes between at a festival (see [`fresh`]): the old one the furthest out, on the
+        // two cells across at the high side, and a band of the same cloth tied from it in
+        // to the bark at the top.
+        let thin = |c: i32, o: i32| if o > 0 { (c + 1) * CELLS + CELLS - 1 } else if o < 0 { (c - 1) * CELLS } else { c * CELLS + 2 };
+        let knot = IVec3::new(thin(face.x, out_dir.x), (y + 1) * CELLS, thin(face.z, out_dir.z));
         let h = hash3(salt ^ 0x41b1, knot.x, knot.y, knot.z);
-        tie(knot, along_x, h, out, &mut knots);
+        let along_z = out_dir.x != 0;
+        let before = out.len();
+        let across = if along_z { IVec3::Z } else { IVec3::X };
+        if tie(knot, along_z, h, [IVec3::ZERO, across, out_dir], out, &mut knots, &mut held) {
+            // Along the out axis from the bark to the ribbon, the cells across it, the
+            // top cell down.
+            let (axis, across) = (out_dir.abs(), if along_z { IVec3::Z } else { IVec3::X });
+            let from = if out_dir.x + out_dir.z > 0 { 1 - CELLS } else { 1 };
+            let (lo, hi) = (knot - IVec3::Y + axis * from, knot + axis * (from + CELLS - 1) + across * 2);
+            let band = PlantBox { lo: lo.to_array(), hi: hi.to_array(), flap: 1, ..out[before] };
+            out.push(band);
+        }
     }
     (knots, Vec::new())
 }
@@ -793,6 +861,57 @@ mod tests {
             assert!(features::model_voxel(lib, &p, v).is_none() && !rooted.contains(&v), "an offering inside the tree at {v}");
             assert!(d.ring.worn(w.seed(), Vec2::new(v.x as f32 + 0.5, v.z as f32 + 0.5), v.x, v.z), "an offering at {v} on unworn ground");
         }
+    }
+
+    #[test]
+    fn ribbons_hang_clear_of_the_tree_and_of_one_another() {
+        let w = world();
+        let c = w.continent(0, 0);
+        let lib = w.library();
+        let p = tree();
+        let d = dress_at(&c, w.seed(), &c.trails, lib, &p, 1.0);
+        let cells = IVec3::splat(CELLS);
+        let mut rooted = HashSet::new();
+        if let Some(r) = &p.roots {
+            r.voxels(p.pos, |q, _| {
+                rooted.insert(q);
+            });
+        }
+        let tree_at = |v: IVec3| features::model_voxel(lib, &p, v).is_some() || rooted.contains(&v);
+        // Each ribbon, the old one tied on and the fresh one of a festival beside it, as
+        // boxes of cells, with the knot it belongs to.
+        let mut hung: Vec<(usize, IVec3, IVec3)> = Vec::new();
+        for b in d.fine.iter().filter(|b| b.cloth() != voxel::mesh::Cloth::None) {
+            let (lo, hi) = (IVec3::from_array(b.lo), IVec3::from_array(b.hi));
+            let k = d.knots.iter().position(|k| lo.x >= k.x && lo.z >= k.z && hi.x <= k.x + 2 && hi.z <= k.z + 2 && hi.y <= k.y).expect("a ribbon with no knot");
+            hung.push((k, lo, hi));
+        }
+        for (k, &knot) in d.knots.iter().enumerate() {
+            let (top, along_z) = fresh(knot);
+            let wide = if along_z { IVec3::new(1, 0, 2) } else { IVec3::new(2, 0, 1) };
+            hung.push((k, top - IVec3::Y * FRESH_LONGEST, top + wide));
+        }
+        for &(k, lo, hi) in &hung {
+            // A cell clear of the tree on every side but the top, where it is tied: so it
+            // lies against no face of bark or leaves, nor steps into one in the wind.
+            let (a, b) = (lo - IVec3::new(1, 1, 1), hi + IVec3::new(1, 0, 1));
+            for y in a.y.div_euclid(CELLS)..=(b.y - 1).div_euclid(CELLS) {
+                for z in a.z.div_euclid(CELLS)..=(b.z - 1).div_euclid(CELLS) {
+                    for x in a.x.div_euclid(CELLS)..=(b.x - 1).div_euclid(CELLS) {
+                        assert!(!tree_at(IVec3::new(x, y, z)), "the ribbon at knot {k} ({lo}..{hi}) is within a cell of the tree at {}", IVec3::new(x, y, z));
+                    }
+                }
+            }
+            // And a cell clear of every other, never in one plane with it.
+            for &(j, l2, h2) in &hung {
+                if (j, l2, h2) == (k, lo, hi) || (j == k && (l2.y >= hi.y || lo.y >= h2.y)) {
+                    continue;
+                }
+                let near = (0..3).all(|i| l2[i] < hi[i] + 1 && lo[i] - 1 < h2[i]);
+                assert!(!near, "ribbons at knots {k} and {j} touch: {lo}..{hi} and {l2}..{h2}");
+            }
+        }
+        assert!(d.knots.len() >= 16 && d.knots.iter().all(|k| k.div_euclid(cells).y > 0));
     }
 
     #[test]

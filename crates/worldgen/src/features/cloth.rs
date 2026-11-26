@@ -1,5 +1,5 @@
-//! Cloth that moves in the wind: ribbons tied by one end, and sheets tied at their
-//! corners. (A string of prayer flags, on a line between two poles, is
+//! Cloth that moves in the wind: ribbons tied by one end, stiff hangings that step out
+//! in rows, and sheets tied at their corners. (A string of prayer flags, on a line between two poles, is
 //! `trails::delights::flags`.)
 //!
 //! Both are plant boxes in fine cells, a tenth of a metre ([`CELLS`] to a voxel), each of
@@ -45,6 +45,53 @@ pub fn ribbon(knot: IVec3, length: i32, colour: Voxel, seed: u32) -> Vec<PlantBo
             PlantBox::ribbon(lo.to_array(), hi.to_array(), colour, k as u8, k == length - 1)
         })
         .collect()
+}
+
+/// How much more a stiff hanging gives for each cell further below its top (see
+/// [`hanging`]), and the most any row of it gives.
+const HANGING_STEP: u8 = 2;
+const HANGING_GIVE: u8 = 24;
+
+/// A stiff hanging of cloth, a banner or a short ribbon, built of whole cells: `wide`
+/// cells across (along x, or along z if `along_z`), one thick, and `long` cells down
+/// from `top`, the corner of its top cell at its low x and low z side, as a ribbon's
+/// knot is. `colour` says what each cell is, counted across from the low side and down
+/// from the top (a row takes the colour of its top cells), or None where there is no cloth (a notched hem, a frayed end); a cell
+/// only hangs from cloth above it, so whatever is below a gap is left off too.
+///
+/// It does not bend. It is cut into rows `row` cells deep, each a few boxes that move as
+/// one, and each row stands out downwind a little further than the one above, a cell at
+/// most in a gale (as a box on a line does, `flap_motion` in terrain.wgsl); the top row,
+/// at the pole or the branch, keeps still. So in a wind it steps out like a stair of
+/// blocks rather than streaming as a sheet, and it never sweeps far enough to go through
+/// what hangs beside it.
+pub fn hanging(top: IVec3, wide: i32, long: i32, along_z: bool, row: i32, colour: impl Fn(i32, i32) -> Option<Voxel>) -> Vec<PlantBox> {
+    let row = row.max(1);
+    let (across, thick) = if along_z { (IVec3::Z, IVec3::X) } else { (IVec3::X, IVec3::Z) };
+    // How far down each column of cloth goes before its first gap.
+    let reach: Vec<i32> = (0..wide).map(|a| (0..long).find(|&d| colour(a, d).is_none()).unwrap_or(long)).collect();
+    let mut out = Vec::new();
+    for r0 in (0..long).step_by(row as usize) {
+        let give = 1 + (HANGING_STEP as i32 * r0).min(HANGING_GIVE as i32) as u8;
+        // Columns side by side with the same colour and as deep in this row go as one box.
+        let mut a = 0;
+        while a < wide {
+            let deep = (reach[a as usize] - r0).clamp(0, row);
+            let Some(c) = colour(a, r0).filter(|_| deep > 0) else {
+                a += 1;
+                continue;
+            };
+            let mut b = a + 1;
+            while b < wide && (reach[b as usize] - r0).clamp(0, row) == deep && colour(b, r0) == Some(c) {
+                b += 1;
+            }
+            let lo = top + across * a - IVec3::new(0, r0 + deep, 0);
+            let hi = top + across * b + thick - IVec3::new(0, r0, 0);
+            out.push(PlantBox { lo: lo.to_array(), hi: hi.to_array(), voxel: c, sway_lo: false, sway_hi: false, thin: 0, season: 0, flap: give });
+            a = b;
+        }
+    }
+    out
 }
 
 /// A sheet of `colour` tied at its four corners: a sail shade across a courtyard, or an
@@ -185,6 +232,44 @@ mod tests {
         // The other seed turns it the other way; no ribbon is longer than bends.
         assert_ne!(ribbon(knot, 3, mat::CLOTH_RED, 8)[0].hi, r[0].hi);
         assert_eq!(ribbon(knot, 99, mat::CLOTH_RED, 0).len(), RIBBON_LONGEST as usize);
+    }
+
+    #[test]
+    fn a_hanging_is_stiff_and_steps_out_a_row_at_a_time() {
+        // A banner six cells across and ten down, the stripe in the middle and every
+        // other pair of cells two short at the hem.
+        let top = IVec3::new(4, 40, 8);
+        let colour = |a: i32, d: i32| (d < 10 - (a / 2 % 2) * 2).then_some(if a / 2 == 1 { mat::CLOTH_BLUE } else { mat::CLOTH_RED });
+        let h = hanging(top, 6, 10, false, 2, colour);
+        // Every cell of cloth is there, once, and nothing else.
+        let mut cells = HashMap::new();
+        for b in &h {
+            for y in b.lo[1]..b.hi[1] {
+                for x in b.lo[0]..b.hi[0] {
+                    for z in b.lo[2]..b.hi[2] {
+                        assert!(cells.insert((x, y, z), b.voxel).is_none(), "two boxes at {x},{y},{z}");
+                    }
+                }
+            }
+        }
+        for a in 0..6 {
+            for d in 0..10 {
+                assert_eq!(cells.get(&(top.x + a, top.y - 1 - d, top.z)).copied(), colour(a, d), "cell {a} across, {d} down");
+            }
+        }
+        assert_eq!(cells.len(), 6 * 10 - 2 * 2, "a cell thick and no more");
+        // Each box is a box on a line, which moves whole and never bends: the rows two
+        // cells deep, a few boxes to a row, the top one still and each further down
+        // stepping out further, but never far.
+        for b in &h {
+            let Cloth::Line(give) = b.cloth() else { panic!("{b:?} is not stiff cloth") };
+            let row = (top.y - b.hi[1]) / 2;
+            assert_eq!((top.y - b.hi[1]) % 2, 0, "{b:?} is not in a row");
+            assert!(b.hi[1] - b.lo[1] <= 2 && !b.sway_lo && !b.sway_hi);
+            assert_eq!(give, 1 + (HANGING_STEP as i32 * row * 2).min(HANGING_GIVE as i32) as u8);
+        }
+        assert_eq!(h.iter().filter(|b| b.hi[1] == top.y).count(), 3, "the top row in three boxes, one to each colour");
+        assert!(h.iter().all(|b| b.cloth() == Cloth::Line(1) || b.hi[1] < top.y), "the top row keeps still");
     }
 
     /// How far a sheet's boxes give at each corner of each, by where the corner is.
