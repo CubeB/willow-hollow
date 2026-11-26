@@ -111,6 +111,20 @@ pub struct Field {
     /// What it carries the year the settlement was made for.
     pub crop: Crop,
     pub spots: Vec<(Vec3, Vec2)>,
+    /// Its rows as they are worked, a place to stop at every pace or two along each (see
+    /// `land::rows`): its farmers go along one in the morning and back along another in
+    /// the afternoon.
+    pub rows: Vec<Vec<(Vec3, Vec2)>>,
+    /// Where the sheaves and the hay are carried to at the harvest: beside a haystack
+    /// standing in it, if one does (`farmland::fixtures`).
+    pub stack: Option<Vec3>,
+}
+
+impl Field {
+    /// The row of the field whose first place, or last, is `at`.
+    pub fn row_from(&self, at: Vec3) -> Option<usize> {
+        self.rows.iter().position(|row| row.first().is_some_and(|p| p.0 == at) || row.last().is_some_and(|p| p.0 == at))
+    }
 }
 
 /// Work out in the land at one place, at a camp or a quarry: where each thing is done,
@@ -470,6 +484,9 @@ const QUARRY_HANDS: usize = 3;
 #[derive(Default)]
 struct Hands {
     fields: Vec<usize>,
+    /// The farming households in the order they were met: the `h`th works the field
+    /// [`farm_of`] gives it.
+    homes: Vec<usize>,
     camp: usize,
     quarry: usize,
 }
@@ -477,11 +494,18 @@ struct Hands {
 /// The most fields a settlement's farmers work at once, by its size.
 fn fields_worked(kind: Kind) -> usize {
     match kind {
-        Kind::Hamlet => 2,
-        Kind::Village => 3,
-        Kind::LargeVillage | Kind::Town => 4,
-        Kind::GreatTown => 5,
+        Kind::Hamlet => 3,
+        Kind::Village => 4,
+        Kind::LargeVillage | Kind::Town => 5,
+        Kind::GreatTown => 6,
     }
+}
+
+/// The field the `h`th farming household of a settlement with `fields` fields works: a
+/// field to each household while there are enough, and after that two households to a
+/// field, as neighbours share one.
+pub fn farm_of(h: usize, fields: usize) -> usize {
+    h % fields.max(1)
 }
 
 /// Settlement `k`'s work out in the land (#64, #206): a few of its fields near, its
@@ -562,7 +586,7 @@ fn out_in_land(
     let mut fields: Vec<Field> = Vec::new();
     let turn0 = unit(hash2(s.seed ^ 0xf1e1, k as i32, 0)) * std::f32::consts::TAU;
     let want = fields_worked(s.kind);
-    'rings: for ring in 0..8 {
+    'rings: for ring in 0..12 {
         let r = s.radius + worldgen::scale::m(10.0) + ring as f32 * worldgen::scale::m(9.0);
         let n = 16 + ring * 2;
         for i in 0..n {
@@ -577,20 +601,23 @@ fn out_in_land(
                 continue;
             }
             let y = country.feet(p);
-            let (rows, across) = (plot.rows, plot.rows.perp());
-            let mut spots = Vec::new();
-            for (u, v) in [(-2.5, -1.0), (2.5, 1.0), (-5.5, 1.2), (5.5, -1.2), (0.0, 2.6), (0.0, -2.6)] {
-                let q = p + rows * worldgen::scale::m(u) + across * worldgen::scale::m(v);
-                let here = country.feet(q);
-                if field_at(q).is_some_and(|f| f.id == plot.id) && country.open(q) && (here - y).abs() <= 2.0 {
-                    spots.push((Vec3::new(q.x, here, q.y), if u < 0.0 { rows } else { -rows }));
-                }
-            }
-            if spots.len() < 2 {
+            // Its rows, worked along a pace at a time; the ends of each are where its
+            // farmers start in the morning and the afternoon.
+            let rows = land::rows(&mut country, c, seed, &plot, p);
+            if rows.len() < 2 {
                 continue;
             }
-            let Some(place) = way_to(&mut country, places, Where::Field(fields.len()), Vec3::new(p.x, y, p.y), rows) else { continue };
-            fields.push(Field { place, plot, crop, spots });
+            let spots = rows.iter().flat_map(|row| [row[0], row[row.len() - 1]]).collect();
+            let Some(place) = way_to(&mut country, places, Where::Field(fields.len()), Vec3::new(p.x, y, p.y), plot.rows) else { continue };
+            // A haystack standing in it, to carry the hay and the sheaves to, from the
+            // side the way in comes.
+            let stack = c.land.fixtures.of(k, farmland::fixtures::What::Haystack).find(|f| f.field.id == plot.id).and_then(|f| {
+                let (lo, hi) = (f.area.0.as_vec2(), f.area.1.as_vec2() + 1.0);
+                let mid = (lo + hi) * 0.5;
+                let by = mid + (p - mid).normalize_or(Vec2::X) * ((hi - lo).max_element() * 0.5 + 1.2);
+                (country.open(by) && country.straight((p.x as i32, p.y as i32), (by.x as i32, by.y as i32), land::SOWN)).then(|| Vec3::new(by.x, country.feet(by), by.y))
+            });
+            fields.push(Field { place, plot, crop, spots, rows, stack });
         }
     }
 
@@ -676,6 +703,10 @@ fn out_in_land(
         started.elapsed().as_secs_f32() * 1000.0,
         country.looked
     );
+    for (i, f) in fields.iter().enumerate() {
+        let at = places[f.place].at;
+        log::debug!(target: "game::villagers", "  field {i}: {} at {:.0},{:.0} (world), {} rows, a haystack {}", f.crop.word(), at.x + origin.0 as f32, at.z + origin.1 as f32, f.rows.len(), f.stack.is_some());
+    }
     OutInLand { fields, camp, quarry, droves, hamlets }
 }
 
@@ -1740,14 +1771,22 @@ impl Town {
         };
         match r.person.trade {
             Trade::Farmer if !self.fields.is_empty() => {
-                let f = hash2(self.seed ^ 0xfa53, r.home as i32, r.member as i32) as usize % self.fields.len();
+                // Each household works its own field, all its farmers together.
+                let h = hands.homes.iter().position(|&x| x == r.home).unwrap_or_else(|| {
+                    hands.homes.push(r.home);
+                    hands.homes.len() - 1
+                });
+                let f = farm_of(h, self.fields.len());
                 hands.fields.resize(self.fields.len(), 0);
                 let m = hands.fields[f];
                 hands.fields[f] += 1;
                 let field = &self.fields[f];
+                // Down one row in the morning, from its first place, and back up the next
+                // in the afternoon, from its last: each hand starting on a row of their own.
+                let rows = field.rows.len().max(1);
                 let spot = |k: usize| {
-                    let (at, face) = field.spots[k % field.spots.len()];
-                    Job { place: field.place, spot: Spot::new(at, face, Task::Hoe) }
+                    let (at, face) = field.spots[(2 * ((k / 2 + k % 2) % rows) + k % 2) % field.spots.len()];
+                    Job { place: field.place, spot: Spot::new(at, if k % 2 == 1 { -face } else { face }, Task::Hoe) }
                 };
                 let p = &self.places[field.place];
                 let side = p.face.perp() * (m as f32 * 1.6 - 0.8);

@@ -694,6 +694,63 @@ fn farmers_go_out_to_a_field_of_their_own_and_are_home_by_dusk() {
     assert!(out > 0, "nobody went out to work in the land");
 }
 
+/// The owner's "make villagers actually use the fields they have": a farmer out on a
+/// working day spends the working hours inside a field of their own settlement, the one
+/// their household works, and goes along its rows at the season's work instead of
+/// standing at one spot all day.
+#[test]
+fn farmers_work_along_the_rows_of_their_households_field() {
+    let c = continent();
+    let mut farmers = 0;
+    for town in towns() {
+        // Early summer, as the grain is hoed, and the harvest.
+        for day in [WORKDAY, WORKDAY + 7 * 5] {
+            let date = (day as f32 / crate::season::DEFAULT_YEAR_DAYS).rem_euclid(1.0);
+            let plans = plans_of(town, day);
+            let mut of_home: std::collections::HashMap<usize, usize> = Default::default();
+            for (r, plan) in town.residents.iter().zip(&plans) {
+                let Some(town::Where::Field(f)) = out_at(town, plan).map(|p| town.places[p].what) else { continue };
+                let field = &town.fields[f];
+                // The whole household works the one field.
+                assert_eq!(*of_home.entry(r.home).or_insert(f), f, "{}: one household in two fields", town.name);
+                // Through the hours they are at the field, half-hour by half-hour, but the
+                // bite at midday: where they are, and at what.
+                let (mut spots, mut inside, mut hours) = (Vec::<Vec3>::new(), 0, 0);
+                for k in 0..=20 {
+                    let hour = 7.0 + k as f32 * 0.5;
+                    let Now::At(i) = plan.now(hour) else { continue };
+                    let s = &plan.stays[i];
+                    if town.places[s.place].what != town::Where::Field(f) || s.spot.task == Task::SitLow {
+                        continue;
+                    }
+                    hours += 1;
+                    let p = s.spot.at;
+                    if worldgen::settlements::farmland::plot(c, SEED, p.x.floor() as i32, p.z.floor() as i32).is_some_and(|q| q.id == field.plot.id) {
+                        inside += 1;
+                    }
+                    if !spots.iter().any(|q| q.distance(p) < 0.5) {
+                        spots.push(p);
+                    }
+                    let work = day::field_task(field.crop, date, hour > 12.0);
+                    let carrying = s.spot.task == Task::Carry && field.stack.is_some();
+                    assert!(s.spot.task == work || carrying, "{}: {} at {} at {hour}, not {}", town.name, r.person.name, s.spot.task.word(), work.word());
+                }
+                assert!(hours >= 6, "{}: {} at work in their field only {hours} half-hours", town.name, r.person.name);
+                assert!(inside * 10 >= hours * 9, "{}: {} in their field {inside} of {hours} working half-hours", town.name, r.person.name);
+                assert!(spots.len() * 2 >= hours, "{}: {} works at only {} places in the field in {hours} half-hours", town.name, r.person.name, spots.len());
+                farmers += 1;
+            }
+            // Each household a field of its own while there are fields enough.
+            let farming: std::collections::HashSet<usize> = town.residents.iter().filter(|r| r.person.trade == crate::people::Trade::Farmer && r.role == town::Role::Worker).map(|r| r.home).collect();
+            let fields: std::collections::HashSet<usize> = of_home.values().copied().collect();
+            if farming.len() <= town.fields.len() {
+                assert_eq!(fields.len(), of_home.len(), "{}: {} households out in {} fields", town.name, of_home.len(), fields.len());
+            }
+        }
+    }
+    assert!(farmers > 0, "nobody out in the fields");
+}
+
 #[test]
 fn the_flocks_are_driven_out_and_home_and_the_hens_fed() {
     let mut droves = 0;

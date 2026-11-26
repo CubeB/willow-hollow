@@ -46,7 +46,7 @@ const BLOCKED: u8 = 0;
 const TRAIL: u8 = 6;
 const PLAIN: u8 = 10;
 /// Across a sown field, or among an orchard's rows.
-const SOWN: u8 = 13;
+pub const SOWN: u8 = 13;
 /// Up or down a step of two voxels, besides.
 const BANK: u16 = 30;
 /// How much the search is drawn straight on toward where it is going, against finding
@@ -409,7 +409,7 @@ impl<'a> Country<'a> {
 
     /// Whether the straight line from `a` to `b` keeps to columns that can be walked,
     /// none dearer than `worst` and no step on it higher than a voxel.
-    fn straight(&mut self, a: (i32, i32), b: (i32, i32), worst: u8) -> bool {
+    pub fn straight(&mut self, a: (i32, i32), b: (i32, i32), worst: u8) -> bool {
         let (pa, pb) = (Vec2::new(a.0 as f32 + 0.5, a.1 as f32 + 0.5), Vec2::new(b.0 as f32 + 0.5, b.1 as f32 + 0.5));
         let n = (pa.distance(pb) / 0.4).ceil().max(1.0) as usize;
         let mut last = self.at(a.0, a.1).0;
@@ -462,6 +462,58 @@ impl<'a> Country<'a> {
         pts.push(Vec3::new(p.x, self.feet(p), p.y));
         pts
     }
+}
+
+/// How far apart the rows a farmer works along lie, across the field, and the places
+/// they stop at along a row, in voxels.
+const ROW_APART: f32 = worldgen::scale::m(2.4);
+const ROW_STEP: f32 = worldgen::scale::m(1.6);
+/// The fewest places along a row for it to be worth working, and the most rows of a field
+/// kept.
+const ROW_LEAST: usize = 5;
+const ROWS_MOST: usize = 8;
+
+/// The rows of the field `plot` about `p` (continent-local) as its farmers work them
+/// (#64): lines of places to stop at along its crop rows, nearest `p` first, each running
+/// one way along the rows and facing along them. A row is kept only where every place on
+/// it is in this field, open and level enough to walk from the last, and where `p`
+/// reaches its first place and its last in a straight walk that crosses no boundary: so
+/// working along it never takes anyone through a hedge or into the next field.
+pub fn rows(country: &mut Country, c: &Continent, seed: u32, plot: &farmland::Plot, p: Vec2) -> Vec<Vec<(Vec3, Vec2)>> {
+    let (along, across) = (plot.rows, plot.rows.perp());
+    let ours = |q: Vec2| farmland::plot(c, seed, q.x.floor() as i32, q.y.floor() as i32).is_some_and(|f| f.id == plot.id);
+    let cell = |q: Vec2| (q.x.floor() as i32, q.y.floor() as i32);
+    let mut out = Vec::new();
+    // Rows across the field from the middle outward, either side in turn.
+    for k in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5] {
+        if out.len() >= ROWS_MOST {
+            break;
+        }
+        let mid = p + across * (k as f32 * ROW_APART);
+        if !ours(mid) || !country.open(mid) {
+            continue;
+        }
+        // Out along the row each way from the middle, as far as it holds.
+        let mut ends = [Vec::new(), Vec::new()];
+        for (side, dir) in [(0, -1.0f32), (1, 1.0)] {
+            let mut last = mid;
+            for s in 1..20 {
+                let q = mid + along * (dir * s as f32 * ROW_STEP);
+                if !ours(q) || !country.open(q) || !country.straight(cell(last), cell(q), SOWN) {
+                    break;
+                }
+                ends[side].push(q);
+                last = q;
+            }
+        }
+        let [back, ahead] = ends;
+        let line: Vec<Vec2> = back.into_iter().rev().chain(std::iter::once(mid)).chain(ahead).collect();
+        if line.len() < ROW_LEAST || !country.straight(cell(p), cell(line[0]), SOWN) || !country.straight(cell(p), cell(line[line.len() - 1]), SOWN) {
+            continue;
+        }
+        out.push(line.into_iter().map(|q| (Vec3::new(q.x, country.feet(q), q.y), along)).collect());
+    }
+    out
 }
 
 /// A point of a camp, given in its own frame (its front, the saw pit's end, along +x),

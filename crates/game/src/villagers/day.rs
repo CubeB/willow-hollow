@@ -137,15 +137,16 @@ pub fn field_task(crop: worldgen::settlements::farmland::Crop, date: f32, second
     let date = date.rem_euclid(1.0);
     let pick = |a: Task, b: Task| if second { b } else { a };
     match crop {
+        // Sown in the spring before the green blade shows (`crops::GRAIN`), then hoed.
         Crop::Wheat | Crop::Barley | Crop::Rye | Crop::Flax => match date {
-            d if d < 0.25 => pick(Task::Sow, Task::Hoe),
+            d if d < 0.07 => pick(Task::Sow, Task::Hoe),
             d if (0.36..0.445).contains(&d) => pick(Task::Reap, Task::Sheaves),
             d if (0.445..0.5).contains(&d) => Task::Sheaves,
             d if (0.6..0.75).contains(&d) => pick(Task::Hoe, Task::Sow),
             _ => Task::Hoe,
         },
         Crop::Roots => match date {
-            d if d < 0.25 => pick(Task::Sow, Task::Hoe),
+            d if d < 0.1 => pick(Task::Sow, Task::Hoe),
             d if (0.5..0.62).contains(&d) => pick(Task::Tend, Task::Carry),
             _ => pick(Task::Hoe, Task::Tend),
         },
@@ -153,6 +154,48 @@ pub fn field_task(crop: worldgen::settlements::farmland::Crop, date: f32, second
         Crop::Orchard | Crop::Olives | Crop::Vines | Crop::Hay => Task::Tend,
         _ => Task::Hoe,
     }
+}
+
+/// The least while a farmer stops at each place along a row, in hours.
+const ROW_STOP: f32 = 0.2;
+
+/// A farmer's morning (`n` 0) or afternoon (`n` 1) in their field (#64), from `from` to
+/// `until`, after the walk out to the first place of their job `n`: on along its row a
+/// pace or two at a time, at the season's work (see [`field_task`]), from its first
+/// place to its last in the morning and from the last back to the first in the
+/// afternoon. At the harvest of a field with a haystack in it, every other stop is at
+/// the stack, to carry what was cut there. Nothing for anyone whose job `n` is not in a
+/// field.
+fn along_row(town: &Town, r: &Resident, date: f32, n: usize, from: f32, until: f32) -> Vec<Want> {
+    let Some(j) = r.jobs.get(n) else { return Vec::new() };
+    let Where::Field(f) = town.places[j.place].what else { return Vec::new() };
+    let field = &town.fields[f];
+    let Some(row) = field.row_from(j.spot.at).map(|i| &field.rows[i]) else { return Vec::new() };
+    let task = field_task(field.crop, date, n == 1);
+    let carry = task == Task::Sheaves && field.stack.is_some();
+    // From the end they start at, the first stop the place after it.
+    let mut line: Vec<(Vec3, Vec2)> = row.clone();
+    if line.last().is_some_and(|p| p.0 == j.spot.at) {
+        line.reverse();
+    }
+    let ahead = (flat(line[line.len() - 1].0) - flat(line[0].0)).normalize_or(Vec2::X);
+    let fits = (((until - from) / ROW_STOP).floor().max(0.0) as usize).min(line.len() - 1);
+    if fits == 0 {
+        return Vec::new();
+    }
+    // Evenly along the row, as many stops as the hours give room for.
+    let span = (until - from) / (fits + 1) as f32;
+    (1..=fits)
+        .map(|k| {
+            let start = from + span * k as f32;
+            let (at, _) = line[k * (line.len() - 1) / fits];
+            let spot = match field.stack.filter(|_| carry && k % 2 == 0) {
+                Some(stack) => Spot::new(stack, (flat(at) - flat(stack)).normalize_or(ahead), Task::Carry),
+                None => Spot::new(at, ahead, task),
+            };
+            Want { place: j.place, spot, start, stay: LEAST }
+        })
+        .collect()
 }
 
 /// The day of the week `day` falls on, 0 to 6.
@@ -370,9 +413,12 @@ fn plan(town: &Town, r: &Resident, day: i64, date: f32, taken: &mut Taken) -> Pl
             // before dusk.
             let wake = 5.0 + 0.5 * d(1);
             w.push(for_(0.3, at(wake, inside)));
-            w.extend(land_job(0).map(|x| at(7.0 + 0.4 * d(4), x)));
+            let (morning, afternoon) = (7.0 + 0.4 * d(4), 12.6 + 0.3 * d(6));
+            w.extend(land_job(0).map(|x| at(morning, x)));
+            w.extend(along_row(town, r, date, 0, morning, 11.6));
             w.extend(land_job(2).map(|x| at(11.8 + 0.4 * d(5), for_(0.6, x))));
-            w.extend(land_job(1).map(|x| at(12.6 + 0.3 * d(6), x)));
+            w.extend(land_job(1).map(|x| at(afternoon, x)));
+            w.extend(along_row(town, r, date, 1, afternoon, dusk - 0.5 - town.walk_out(r)));
             w.push(for_(0.8, at(dusk - 0.3 * d(7), inside)));
             evening(&mut w, taken, if dow >= 5 { 0.45 } else { 0.22 });
             w.push(bed(22.0 + 0.6 * d(10)));
