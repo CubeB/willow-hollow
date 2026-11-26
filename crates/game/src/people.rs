@@ -16,7 +16,7 @@ use worldgen::{
 };
 
 use crate::{
-    character::{self, Beard, Build, Carried, Footwear, Garment, Hair, Headwear, Layer, Look, Pose, Rgb, blend, shade},
+    character::{self, Beard, Build, Carried, Footwear, Garment, Hair, Headwear, Layer, Look, Pose, Rgb, Task, blend, shade},
     particles::ParticleInstance,
 };
 
@@ -848,17 +848,23 @@ pub struct Gallery {
     pub far: bool,
     /// All of this age after the household, rather than every age.
     pub only: Option<Age>,
+    /// At a task of the settlements' people (`--people-task`), and how far into it from
+    /// standing at ease, or into their stride (`--people-ease`, 0 to 1): for seeing the
+    /// figures part of the way from one thing to another.
+    pub task: Option<Task>,
+    pub ease: f32,
 }
 
 impl Default for Gallery {
     fn default() -> Self {
-        Gallery { count: 12, region: None, ahead: 3.5, stride: 0.0, turn: 0.0, far: false, only: None }
+        Gallery { count: 12, region: None, ahead: 3.5, stride: 0.0, turn: 0.0, far: false, only: None, task: None, ease: 1.0 }
     }
 }
 
 /// Someone stood somewhere: who, where their feet are, which way they face (a camera's
-/// yaw), and how they hold themselves.
-pub type Standing = (Person, DVec3, f32, Pose);
+/// yaw), how they hold themselves (with what they carry in it), and at what task, with
+/// where its seat is.
+pub type Standing = (Person, DVec3, f32, Pose, Option<(Task, DVec3)>);
 
 /// Stands a gallery in rows before a camera at `eye` looking along `yaw` (radians), each
 /// on the ground where `ground` says it is at a column, facing the camera. Who each is
@@ -880,13 +886,37 @@ pub fn stand_gallery(g: &Gallery, region: Region, seed: u32, eye: DVec3, yaw: f3
             // At ease, each looking a little their own way.
             Pose { fore: [-0.1; 2], head: ((k * 7 % 5) as f32 - 2.0) * 0.12, ..Default::default() }
         };
+        let mut p = p;
+        let (feet, pose) = match g.task {
+            Some(t) => {
+                p.look.carried = t.carried(p.look.carried);
+                let stood = character::carrying(p.look.carried, None, &pose);
+                let doing = character::task_pose(t, &p.look.build, 1.3, 0.0);
+                if t == Task::Lie {
+                    // Laid along the way they face, the soles toward the camera.
+                    let soles = feet - DVec3::new(facing.cos() as f64, 0.0, facing.sin() as f64) * m64(0.6);
+                    character::into_bed(&p.look.build, soles, facing, g.ease, &stood, &doing)
+                } else {
+                    let doing = character::carrying(p.look.carried, Some(t), &doing);
+                    (feet + character::before_seat(t, &p.look.build, facing, g.ease), character::planted(&stood.toward(&doing, g.ease)))
+                }
+            }
+            None => {
+                let stood = Pose { fore: [-0.1; 2], ..Default::default() };
+                (feet, if g.ease < 1.0 { character::planted(&stood.toward(&pose, g.ease)) } else { pose })
+            }
+        };
         let mut boxes = Vec::new();
-        character::draw(&p.look, feet, facing, &pose, None, eye, &mut boxes);
+        match g.task {
+            Some(t) => character::draw_posed(&p.look, feet, facing, &pose, Some(t), eye, &mut boxes),
+            None => character::draw(&p.look, feet, facing, &pose, None, eye, &mut boxes),
+        }
         let near = boxes.len();
         boxes.clear();
         character::draw_far(&p.look, feet, facing, &pose, eye, &mut boxes);
         log::info!("  {near:>2} boxes near, {} far: {}", boxes.len(), p.describe());
-        out.push((p, feet, facing, pose));
+        let seat = g.task.map(|t| (t, feet - character::before_seat(t, &p.look.build, facing, g.ease)));
+        out.push((p, feet, facing, pose, seat));
     }
     out
 }
@@ -894,9 +924,14 @@ pub fn stand_gallery(g: &Gallery, region: Region, seed: u32, eye: DVec3, yaw: f3
 /// Draws those stood about, as near or far as each is from `cam`; with `far`, all as
 /// from far off.
 pub fn draw_all(standing: &[Standing], far: bool, cam: DVec3, out: &mut Vec<ParticleInstance>) {
-    for (p, feet, facing, pose) in standing {
+    for (p, feet, facing, pose, task) in standing {
         if far {
             character::draw_far(&p.look, *feet, *facing, pose, cam, out);
+        } else if let Some((task, seat)) = task {
+            if matches!(task, Task::Sit | Task::Sketch | Task::Milk) {
+                character::draw_stool(*seat, *facing, cam, out);
+            }
+            character::draw_posed(&p.look, *feet, *facing, pose, Some(*task), cam, out);
         } else {
             draw(p, *feet, *facing, pose, cam, out);
         }

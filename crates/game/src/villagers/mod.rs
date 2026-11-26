@@ -19,6 +19,7 @@ pub mod land;
 // What a settlement puts out on market days and festivals (#207).
 pub mod dress;
 pub mod lanes;
+pub mod motion;
 // What is pinned on its boards (#207).
 pub mod notices;
 // Walking back to the day after a word with the player.
@@ -40,9 +41,11 @@ use worldgen::{
 };
 
 use crate::{
-    character::{self, Carried, Doing, Gait, Task},
+    character::{self, Carried, Task},
     particles::{self, ParticleInstance},
 };
+#[cfg(test)]
+use character::{Doing, Gait};
 use avoid::{Route, Routes, State};
 use day::{Now, Plan};
 use lanes::flat;
@@ -124,9 +127,13 @@ struct Stopped {
     /// Held until let go, while the talk window is open, rather than for [`STOP`].
     held: bool,
     /// When they were let go, by the clock that runs while the world's time is held, and
-    /// the gap from where their day had them then to where they stood (rejoin.rs).
+    /// the gap from where their day had them then to where they stood (rejoin.rs), and
+    /// whether their day had them walking then: kept, so that their day coming to the end
+    /// of a walk or setting off on one as they go back does not change how far back they are.
     let_go: Option<f32>,
-    detour: Option<Vec3>,
+    detour: Option<(Vec3, bool)>,
+    /// The way they were drawn facing when greeted, to turn from to the player (motion.rs).
+    turned_from: f32,
 }
 
 /// Someone where they are this moment, as drawn.
@@ -143,6 +150,8 @@ pub struct Figure {
     pub carried: Carried,
     pub stool: bool,
     pub inside: Option<usize>,
+    /// How far into what they are at they are, coming to it or leaving it (motion.rs).
+    pub ease: motion::Ease,
 }
 
 /// What was drawn last frame.
@@ -423,16 +432,25 @@ impl Villagers {
             let indoors = town.inside(feet);
             let placed = &mut self.placed;
             placed.clear();
+            // Whoever is stopped to talk: how long since, and what they were at (motion.rs).
+            let mut talking = None;
             for r in &town.residents {
                 let who = Who { cell: town.cell, k: town.k, n: r.n, id: r.id };
                 let mut f = figure(town, &near.plans[r.n], r, hour, eye, &mut near.routes);
                 if let (Some(s), Some((f, state))) = (self.stopped.as_mut().filter(|s| s.who == who), f.as_mut()) {
+                    // What their day has them at, before they are held or walked back from
+                    // it, for easing into the talk and out of it (motion.rs).
+                    talking = Some((r.n, f.1, f.2, s.facing, s.since, s.let_go, s.turned_from));
                     match s.let_go {
-                        None => (f.0, f.1, f.2, f.6) = (s.at, s.facing, Some(Task::Talk), s.inside),
-                        // Let go, they walk from where they stood back onto their day.
+                        None => {
+                            (f.0, f.1, f.2, f.6) = (s.at, s.facing, Some(Task::Talk), s.inside);
+                            *state = State::Held;
+                        }
+                        // Let go, they walk from where they stood back onto their day; walking
+                        // on along it, they step round others as they would have, so that
+                        // nothing moves them when they are back.
                         Some(t0) => rejoined = rejoin_figure(s, f, real - t0),
                     }
-                    *state = State::Held;
                 }
                 placed.push(f);
             }
@@ -447,7 +465,42 @@ impl Villagers {
                     continue;
                 }
                 let who = Who { cell: town.cell, k: town.k, n: r.n, id: r.id };
-                self.seen.push(Figure { who, feet: town.origin + f.0.as_dvec3(), facing: f.1, task: f.2, stride: f.3, carried: f.4, stool: f.5, inside: f.6 });
+                let own = r.person.look.carried;
+                let b = match talking {
+                    Some((n, facing, task, toward, since, let_go, turned_from)) if n == r.n => {
+                        let (plan, routes) = (&near.plans[r.n], &near.routes);
+                        // Greeted, they turn from the way they were drawn facing.
+                        let was = motion::Being { facing: turned_from, ..motion::being(plan, routes, r.n, hour, own, facing, task) };
+                        let talk = motion::talking(was, toward);
+                        match (let_go, self.stopped.as_ref().and_then(|s| s.detour)) {
+                            (Some(t0), Some((detour, walking))) => {
+                                // Walking back (rejoin.rs has where and which way): out of the
+                                // talk, into a stride that goes with the closing of the gap,
+                                // and at a spot, into what they are at there.
+                                let t = real - t0;
+                                let span = rejoin::span(detour, walking);
+                                let back = match (task, f.2) {
+                                    (Some(_), None) => {
+                                        let k = (t / span).clamp(0.0, 1.0);
+                                        motion::Being { facing: f.1, task: None, ease: motion::Ease { into: (4.0 * k * (1.0 - k)).min(1.0), held: f.4 } }
+                                    }
+                                    (Some(at), Some(_)) if detour.length() >= m(rejoin::NO_STEP) => {
+                                        let into = motion::smooth((t - span) / motion::settling(at)) * was.ease.into;
+                                        motion::Being { facing: f.1, task: f.2, ease: motion::Ease { into, held: f.4 } }
+                                    }
+                                    // Only turning back, or walking on: the change turns them
+                                    // from the way they faced the player to their day's, as
+                                    // they step round others if walking.
+                                    _ => motion::being(plan, routes, r.n, hour, own, if task.is_none() { f.1 } else { facing }, f.2),
+                                };
+                                motion::change(t, talk, back)
+                            }
+                            _ => motion::change(real - since, was, talk),
+                        }
+                    }
+                    _ => motion::being(&near.plans[r.n], &near.routes, r.n, hour, own, f.1, f.2),
+                };
+                self.seen.push(Figure { who, feet: town.origin + f.0.as_dvec3(), facing: b.facing, task: b.task, stride: f.3, carried: f.4, stool: f.5, inside: f.6, ease: b.ease });
             }
         }
         self.seen.sort_by(|a, b| a.feet.distance_squared(cam).total_cmp(&b.feet.distance_squared(cam)));
@@ -476,8 +529,8 @@ impl Villagers {
             } else if !whole && drawn.far < MOST_FAR && f.task != Some(Task::Lie) && out.len() - from + FAR_BOXES <= MOST_BOXES {
                 let start = out.len();
                 let look = character::Look { carried: f.carried, ..r.person.look };
-                let pose = pose_of(r, f, self.clock);
-                character::draw_far(&look, f.feet, f.facing, &pose, cam, out);
+                let (feet, pose) = pose_of(r, f, clock);
+                character::draw_far_posed(&look, feet, f.facing, &pose, cam, out);
                 particles::dither_since(out, start, particles::dither_edge(d, m64(character::SIGHT as f64), m64(20.0)));
                 drawn.far += 1;
             }
@@ -554,19 +607,19 @@ impl Villagers {
         let near = self.near.iter().find(|n| n.town.cell == who.cell && n.town.k == who.k)?;
         let town = &near.town;
         let r = town.residents.get(who.n)?;
-        let (at, inside) = match self.seen.iter().find(|f| f.who == who) {
-            Some(f) => ((f.feet - town.origin).as_vec3(), f.inside),
+        let (at, inside, turned_from) = match self.seen.iter().find(|f| f.who == who) {
+            Some(f) => ((f.feet - town.origin).as_vec3(), f.inside, f.facing),
             None => {
                 let mut routes = Routes::new();
                 let (f, _) = figure(town, &near.plans[who.n], r, hour, (feet - town.origin).as_vec3(), &mut routes)?;
-                (f.0, f.6)
+                (f.0, f.6, f.1)
             }
         };
         let to = flat((feet - town.origin).as_vec3()) - flat(at);
         let facing = to.y.atan2(to.x);
         let line = talk::greeting(town, r, met, hour, date);
         let greeting = Greeting { name: r.person.name.clone(), town: town.name.clone(), line };
-        self.stopped = Some(Stopped { who, at, facing, since: self.real, inside, held: false, let_go: None, detour: None });
+        self.stopped = Some(Stopped { who, at, facing, since: self.real, inside, held: false, let_go: None, detour: None, turned_from });
         Some(greeting)
     }
 
@@ -752,7 +805,12 @@ pub(crate) fn figure(town: &Town, plan: &Plan, r: &Resident, hour: f32, eye: Vec
         (feet, spot.facing, Some(spot.task), 0.0, spot.task.carried(own), spot.stool, spot.inside)
     };
     match plan.now(hour) {
-        Now::At(i) => Some((at(&plan.stays[i]), State::At(i))),
+        Now::At(i) => {
+            // Before a seat while sitting down on it or getting up (motion.rs).
+            let mut p = at(&plan.stays[i]);
+            p.0 += motion::seat_shift(plan, i, hour, r);
+            Some((p, State::At(i)))
+        }
         Now::Walking(i, t) => {
             let (a, b) = (&plan.stays[i], &plan.stays[i + 1]);
             let rough = a.spot.at.lerp(b.spot.at, t);
@@ -769,8 +827,10 @@ pub(crate) fn figure(town: &Town, plan: &Plan, r: &Resident, hour: f32, eye: Vec
                 return None;
             }
             let walk = &routes[&(r.n, i)].walk;
-            let along = t * walk.length();
+            let along = motion::walked(t, b.arrive - a.leave, walk.length()).0;
             let (feet, way) = walk.at(along);
+            // Short of a seat, to sit back onto it, or getting up from one (motion.rs).
+            let feet = feet + motion::short_of(&a.spot, &r.person.look.build, along, walk.length()) + motion::short_of(&b.spot, &r.person.look.build, walk.length() - along, walk.length());
             let carried = a.spot.task.carried_off(own);
             Some(((feet, way.y.atan2(way.x), None, along / m(STEP), carried, false, inside), State::Going(i, along)))
         }
@@ -780,8 +840,7 @@ pub(crate) fn figure(town: &Town, plan: &Plan, r: &Resident, hour: f32, eye: Vec
 /// Puts `f`, where their day has them, on their way back to it from where `s` stood
 /// them, `t` seconds after they were let go; true once they are back.
 fn rejoin_figure(s: &mut Stopped, f: &mut Placed, t: f32) -> bool {
-    let walking = f.2.is_none();
-    let detour = *s.detour.get_or_insert(s.at - f.0);
+    let (detour, walking) = *s.detour.get_or_insert((s.at - f.0, f.2.is_none()));
     let k = t / rejoin::span(detour, walking);
     f.1 = rejoin::facing(detour, s.facing, f.1, walking, k);
     f.0 += rejoin::offset(detour, k);
@@ -789,45 +848,26 @@ fn rejoin_figure(s: &mut Stopped, f: &mut Placed, t: f32) -> bool {
     if !walking && detour.length() >= m(rejoin::NO_STEP) && k < 1.0 {
         (f.2, f.3, f.5) = (None, detour.length() * rejoin::ease(k) / m(STEP), false);
     }
-    k >= 1.0
+    // Back at a spot they walked to, they stay held while they take up what they are at
+    // there (motion.rs).
+    let settle = if !walking && detour.length() >= m(rejoin::NO_STEP) { f.2.map_or(0.0, motion::settling) } else { 0.0 };
+    t >= (rejoin::span(detour, walking) + settle).max(motion::CHANGE)
 }
 
-/// The pose of `f`, someone of `r`, at `clock` seconds.
-fn pose_of(r: &Resident, f: &Figure, clock: f32) -> character::Pose {
+/// Where `f`, someone of `r`, is drawn at `clock` seconds and the pose they are in, with
+/// what they carry in it (motion.rs).
+fn pose_of(r: &Resident, f: &Figure, clock: f32) -> (DVec3, character::Pose) {
     let phase = unit(hash2(r.person.seed, 7, 0x51e));
-    match f.task {
-        Some(t) => character::task_pose(t, &r.person.look.build, clock, phase),
-        None => {
-            let mut g = Gait::new(f.facing);
-            g.update(Doing::Afoot(STEP_SPEED), f.stride, None, false, None, 0.0, 0.0);
-            let mut pose = g.pose();
-            // A load held in both arms keeps them still before the chest.
-            let held = match f.carried {
-                Carried::Load => Some(Task::Carry),
-                Carried::Sheaf => Some(Task::Sheaves),
-                Carried::Block => Some(Task::Stone),
-                _ => None,
-            };
-            if let Some(t) = held {
-                let held = character::task_pose(t, &r.person.look.build, clock, phase);
-                (pose.arm, pose.fore) = (held.arm, held.fore);
-            }
-            pose
-        }
-    }
+    motion::posed(r, f, clock, phase)
 }
 
 /// Draws `f`, someone of `r`, whole.
 fn draw_one(r: &Resident, f: &Figure, clock: f32, cam: DVec3, out: &mut Vec<ParticleInstance>) {
     let look = character::Look { carried: f.carried, ..r.person.look };
-    let pose = pose_of(r, f, clock);
-    match f.task {
-        Some(t) => {
-            if f.stool {
-                character::draw_stool(f.feet, f.facing, cam, out);
-            }
-            character::draw_at(&look, f.feet, f.facing, &pose, t, cam, out);
-        }
-        None => character::draw(&look, f.feet, f.facing, &pose, None, cam, out),
+    let (feet, pose) = pose_of(r, f, clock);
+    if let (true, Some(t)) = (f.stool, f.task) {
+        // Where it stands, whether they are sat on it yet or still before it.
+        character::draw_stool(f.feet - character::before_seat(t, &r.person.look.build, f.facing, f.ease.into), f.facing, cam, out);
     }
+    character::draw_posed(&look, feet, f.facing, &pose, f.task, cam, out);
 }

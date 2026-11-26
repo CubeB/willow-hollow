@@ -315,6 +315,8 @@ Options hold for one run. Settings and your place in each world are saved betwee
   --people-turn DEG     turned DEG degrees from facing the camera (90 shows them side on)
   --people-age A        all child, adult or elder after the household
   --people-far          drawn as they are from far off, in a few boxes each
+  --people-task T       at a task of the settlements' people (sit, sitlow, lie, chop, row...)
+  --people-ease K       K of the way into the task or stride from standing at ease (0-1)
   --look YAW,PITCH      camera direction in degrees
   --time H              time of day, 0-24
   --season S            spring, summer, autumn or winter
@@ -484,6 +486,12 @@ fn parse_args() -> Result<Options> {
                 o.shot_people.get_or_insert_default().only = Some(age.ok_or_else(|| anyhow::anyhow!("unknown age {word}: child, adult or elder"))?);
             }
             "--people-far" => o.shot_people.get_or_insert_default().far = true,
+            "--people-task" => {
+                let word = value()?;
+                let task = character::Task::named(&word).ok_or_else(|| anyhow::anyhow!("unknown task {word}"))?;
+                o.shot_people.get_or_insert_default().task = Some(task);
+            }
+            "--people-ease" => o.shot_people.get_or_insert_default().ease = value()?.parse::<f32>()?.clamp(0.0, 1.0),
             "--over" => {
                 let v = list::<f64>(&value()?, ',', 3)?;
                 o.over = Some((v[0] as i32, v[1] as i32, v[2]));

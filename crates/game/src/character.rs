@@ -10,7 +10,7 @@
 //!
 //! In the figure's own frame x is to its left hand side, y up from the feet, z ahead.
 
-use glam::{DVec3, Vec3};
+use glam::{DVec3, Vec2, Vec3};
 use worldgen::scale::m;
 
 use crate::{particles::ParticleInstance, player::Mode};
@@ -327,19 +327,24 @@ pub struct Pose {
     /// What is carried, shaken by the going: how far the pack rides up, in voxels, and
     /// how far the furled glider swings from where it is strapped, in radians.
     pub jiggle: [f32; 2],
+    /// How far the whole figure is laid back about its feet, as a part is pitched about
+    /// its joint: a quarter turn back (minus) for someone lying in bed, less while they lie
+    /// down or get up. Only the settlements' people lie down; for the player it is 0.
+    pub lie: f32,
 }
 
 impl Pose {
-    fn values(&self) -> [f32; 11] {
-        [self.leg[0], self.leg[1], self.shin[0], self.shin[1], self.arm[0], self.arm[1], self.fore[0], self.fore[1], self.head, self.lift, self.lean]
+    fn values(&self) -> [f32; 14] {
+        let p = self;
+        [p.leg[0], p.leg[1], p.shin[0], p.shin[1], p.arm[0], p.arm[1], p.fore[0], p.fore[1], p.head, p.lift, p.lean, p.jiggle[0], p.jiggle[1], p.lie]
     }
 
-    fn from_values(v: [f32; 11]) -> Self {
-        Self { leg: [v[0], v[1]], shin: [v[2], v[3]], arm: [v[4], v[5]], fore: [v[6], v[7]], head: v[8], lift: v[9], lean: v[10], jiggle: [0.0; 2] }
+    fn from_values(v: [f32; 14]) -> Self {
+        Self { leg: [v[0], v[1]], shin: [v[2], v[3]], arm: [v[4], v[5]], fore: [v[6], v[7]], head: v[8], lift: v[9], lean: v[10], jiggle: [v[11], v[12]], lie: v[13] }
     }
 
     /// Part of the way from this pose to `other`.
-    fn toward(&self, other: &Pose, t: f32) -> Pose {
+    pub fn toward(&self, other: &Pose, t: f32) -> Pose {
         let (a, b) = (self.values(), other.values());
         Pose::from_values(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t))
     }
@@ -461,6 +466,7 @@ impl Gait {
                     lift: (s.abs() - 0.6) * m(0.05) * (0.4 + run),
                     lean: 0.04 + 0.22 * run,
                     jiggle: [0.0; 2],
+                    lie: 0.0,
                 }
             }
             Doing::Afoot(_) => Pose {
@@ -706,7 +712,7 @@ fn shins(look: &Look) -> Rgb {
 /// the glider carried as a rod: 0 strapped upright to the back beside the pack, up to 1
 /// swung overhead to where the wing opens from; None once the wing is out.
 pub fn draw(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option<f32>, cam: DVec3, out: &mut Vec<ParticleInstance>) {
-    draw_doing(look, feet, facing, pose, furled, None, cam, out);
+    draw_doing(look, feet, facing, pose, furled, None, false, cam, out);
 }
 
 /// Draws someone of the settlements at `task` (#204), as [`draw`] does: in the pose
@@ -714,19 +720,32 @@ pub fn draw(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option<f
 /// rather than on the shoulder, and laid back in bed for [`Task::Lie`], when `feet` is
 /// where their soles are and `facing` the way from their head to them.
 pub fn draw_at(look: &Look, feet: DVec3, facing: f32, pose: &Pose, task: Task, cam: DVec3, out: &mut Vec<ParticleInstance>) {
-    draw_doing(look, feet, facing, pose, None, Some(task), cam, out);
+    draw_doing(look, feet, facing, pose, None, Some(task), false, cam, out);
+}
+
+/// Draws someone of the settlements as [`draw_at`] does, or walking with no task, in a
+/// `pose` that already has what they carry in it ([`carrying`]): for a pose eased from
+/// one thing to another, which would otherwise have it put in again.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_posed(look: &Look, feet: DVec3, facing: f32, pose: &Pose, task: Option<Task>, cam: DVec3, out: &mut Vec<ParticleInstance>) {
+    draw_doing(look, feet, facing, pose, None, task, true, cam, out);
+}
+
+/// The pose as drawn for someone carrying `carried` at `task` (None walking): a tool on
+/// the shoulder or a staff in hand holds an arm as [`holding`] has it, unless the task
+/// works with it, when the hands go where the task puts them.
+pub fn carrying(carried: Carried, task: Option<Task>, pose: &Pose) -> Pose {
+    if task.is_some_and(|t| t.in_use(carried)) { *pose } else { holding(carried, pose) }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option<f32>, task: Option<Task>, cam: DVec3, out: &mut Vec<ParticleInstance>) {
+fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option<f32>, task: Option<Task>, posed: bool, cam: DVec3, out: &mut Vec<ParticleInstance>) {
     // A tool being worked with is in the hands, which go where the task puts them.
     let in_use = task.is_some_and(|t| t.in_use(look.carried));
-    let pose = &if in_use { *pose } else { holding(look.carried, pose) };
+    let pose = &if in_use || posed { *pose } else { holding(look.carried, pose) };
     let b = look.build;
     let mut frame = Frame::new(feet, cam, facing, pose.lift * b.scale, CELL * b.scale);
-    if task == Some(Task::Lie) {
-        frame.lie = -std::f32::consts::FRAC_PI_2;
-    }
+    frame.lie = pose.lie;
     let mut part = |joint: Vec3, pitch: f32, turn: f32, pieces: &[Piece]| frame.part(out, joint, pitch, turn, 0.0, pieces);
     let lean = pose.lean + b.stoop;
     let leant = |p: Vec3| leaning(p, lean);
@@ -881,7 +900,6 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
     // A skirt hangs from the hips in two tiers, the lower flared. It goes with both legs,
     // and deepens as the stride opens so they stay inside it; the apron on its front.
     let spread = (pose.leg[0] - pose.leg[1]).abs();
-    let swing = (pose.leg[0] + pose.leg[1]) * 0.5;
     let hem = look.garment.hem();
     let upper = hem.min(4.0);
     let front = deep + 0.15 + spread * 0.3;
@@ -906,10 +924,27 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
     };
     if hem > 0.0 {
         let cloth = if skirted { look.bottom } else { shade(look.top, 0.97) };
-        let (back, fore) = sides(hips, swing, upper, front);
+        let swing = (pose.leg[0] + pose.leg[1]) * 0.5;
+        // How deep a tier hung from `joint` at `pitch` has to be behind and before the line
+        // it hangs along to keep these points of the legs inside it, with the legs' own
+        // thickness, so that no knee, thigh or shin comes through it as the stride opens:
+        // the cloth stands out from the legs as they swing.
+        let room = |joint: Vec3, pitch: f32, pts: &[Vec3]| {
+            let (s, c) = pitch.sin_cos();
+            let (mut back, mut fore) = (0.0f32, 0.0f32);
+            for p in pts {
+                let z = (p.z - joint.z) * c - (p.y - joint.y) * s;
+                (back, fore) = (back.max(-z), fore.max(z));
+            }
+            (back + limb + 0.12, fore + limb + 0.12)
+        };
+        let (thigh, kneed) = (|k: usize| along(hips, pose.leg[k], upper), |k: usize| along(hips, pose.leg[k], 4.0));
+        let (b, f) = room(hips, swing, &[thigh(0), thigh(1)]);
+        let (back, fore) = sides(hips, swing, upper, front.max(b).max(f));
+        let (back, fore) = (back.min(front.max(b)), fore.min(front.max(f)));
         let mut tier = vec![([-2.0 * g - 0.12, -upper, -back], [4.0 * g + 0.24, upper + 0.25, back + fore], cloth)];
         if matches!(look.layer, Layer::Apron | Layer::Bib) {
-            tier.push(apron(0.2, upper - 0.2, front));
+            tier.push(apron(0.2, upper - 0.2, front.max(f)));
         }
         part(hips, swing, 0.0, &tier);
         if hem > upper {
@@ -920,7 +955,10 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
             let hung = swing * 0.3;
             let need = ((knee.y - ground) / long).clamp(0.0, 1.0).acos();
             let pitch = if need > hung.abs() { need.copysign(swing) } else { hung };
-            let (back, fore) = sides(knee, pitch, long, flare);
+            let shin = |k: usize| along(kneed(k), pose.leg[k] + pose.shin[k], hem - 4.0);
+            let (b, f) = room(knee, pitch, &[thigh(0), thigh(1), kneed(0), kneed(1), shin(0), shin(1)]);
+            let (back, fore) = sides(knee, pitch, long, flare.max(b).max(f));
+            let (back, fore) = (back.min(flare.max(b)), fore.min(flare.max(f)));
             part(knee, pitch, 0.0, &[([-2.0 * g - 0.3, -long, -back], [4.0 * g + 0.6, long + 0.3, back + fore], shade(cloth, 0.96))]);
         }
     } else if matches!(look.layer, Layer::Apron | Layer::Bib) {
@@ -932,6 +970,8 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
         // behind as the figure goes.
         let flare = lean.max(0.0) + 0.05 + spread * 0.12;
         let length = 14.3 - 3.2;
+        // An arm swung back takes it back with it, rather than going through it.
+        let flare = flare.max(pose.arm[0]).max(pose.arm[1]);
         part(
             leant(Vec3::new(0.0, 14.3, -deep - 0.12)),
             flare,
@@ -1184,7 +1224,12 @@ fn headwear(look: &Look, head: &mut Vec<Piece>) {
 /// body and arms, the head and what is on it, and the skirt, cloak or pack, whichever
 /// shows most from a distance.
 pub fn draw_far(look: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &mut Vec<ParticleInstance>) {
-    let pose = &holding(look.carried, pose);
+    draw_far_posed(look, feet, facing, &holding(look.carried, pose), cam, out);
+}
+
+/// Draws a figure far off as [`draw_far`] does, in a pose that already has what is
+/// carried in it ([`carrying`]).
+pub fn draw_far_posed(look: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &mut Vec<ParticleInstance>) {
     let b = look.build;
     let frame = Frame::new(feet, cam, facing, pose.lift * b.scale, CELL * b.scale);
     let mut part = |joint: Vec3, pitch: f32, pieces: &[Piece]| frame.part(out, joint, pitch, 0.0, 0.0, pieces);
@@ -1303,6 +1348,15 @@ impl Task {
         Task::Sheaves,
         Task::Stone,
     ];
+
+    /// The task of this name, as it is written in the code (`sit`, `sitlow`, `lie`), for
+    /// the command line.
+    pub fn named(word: &str) -> Option<Task> {
+        use Task::*;
+        [Stand, Chop, Hoe, Hammer, Fish, Carry, Fetch, Sweep, Sit, SitLow, Talk, Tend, Lie, Row, Sketch, Sow, Feed, Reap, Saw, Milk, Sheaves, Stone]
+            .into_iter()
+            .find(|t| format!("{t:?}").eq_ignore_ascii_case(word))
+    }
 
     /// What it is, in words, for logs and the console.
     pub fn word(self) -> &'static str {
@@ -1442,7 +1496,7 @@ pub fn task_pose(task: Task, build: &Build, clock: f32, phase: f32) -> Pose {
             Pose { leg: [-0.25, 0.2], shin: [0.3, 0.3], arm: [-1.0 + 0.12 * w, -0.85 - 0.1 * w], fore: [-0.55, -0.75], lean: 0.45, ..Default::default() }
         }
         // Flat, the arms along the sides, breathing; a cell up off the mattress.
-        Task::Lie => Pose { arm: [0.05; 2], fore: [-0.25; 2], lift: CELL + breath * m(0.008), ..Default::default() },
+        Task::Lie => Pose { arm: [0.05; 2], fore: [-0.25; 2], lift: CELL + breath * m(0.008), lie: -std::f32::consts::FRAC_PI_2, ..Default::default() },
         Task::Row => {
             // In time with the oars (`wave` at the rate a boat's oars swing, the phase
             // given as 0): reaching out toward the stern with the body forward as the
@@ -1504,6 +1558,106 @@ pub fn task_pose(task: Task, build: &Build, clock: f32, phase: f32) -> Pose {
 /// feet are from their head in bed.
 pub fn lying_length(build: &Build) -> f32 {
     m(build.metres())
+}
+
+/// How far a sole may go below the ground the feet stand on, in cells, before a pose is
+/// bent at the knee to keep it up: more than any task or stride ever puts it, so that
+/// only a pose part of the way between two is changed.
+const SOLE_GIVE: f32 = 0.3;
+
+/// The turn of the thigh and of the knee that put the sole of a leg at `z` cells ahead of
+/// its hip and `y` above it, the knee bent forward; or as near as the leg reaches.
+fn reach(z: f32, y: f32) -> (f32, f32) {
+    // Four cells from the hip to the knee, five from there to the sole.
+    let d = z.hypot(y).clamp(1.01, 9.0);
+    let aim = (-z).atan2(-y);
+    let bend = ((16.0 + d * d - 25.0) / (8.0 * d)).clamp(-1.0, 1.0).acos();
+    let knee = ((41.0 - d * d) / 40.0).clamp(-1.0, 1.0).acos();
+    (aim - bend, std::f32::consts::PI - knee)
+}
+
+/// `pose`, its knees bent where a sole would go into the ground: for someone part of the
+/// way from standing to sitting, whose hips come down before the legs have come forward.
+pub fn planted(pose: &Pose) -> Pose {
+    let mut p = *pose;
+    if p.lie != 0.0 {
+        return p;
+    }
+    let hip = 9.0 + p.lift / CELL;
+    for k in 0..2 {
+        let (l, s) = (p.leg[k], p.leg[k] + p.shin[k]);
+        let z = -4.0 * l.sin() - 5.0 * s.sin();
+        let y = hip - 4.0 * l.cos() - 5.0 * s.cos();
+        if y < -SOLE_GIVE {
+            (p.leg[k], p.shin[k]) = reach(z, -SOLE_GIVE - hip);
+        }
+    }
+    p
+}
+
+/// Where someone of `build` facing `facing` stands, from where they sit at `task`, when
+/// they are `into` of the way down into it (0 stood, 1 sat): before the seat, where
+/// their feet will be, so that they sit back onto it rather than down through it.
+pub fn before_seat(task: Task, build: &Build, facing: f32, into: f32) -> DVec3 {
+    let ahead = match task {
+        Task::Sit | Task::Sketch | Task::Milk | Task::SitLow => 4.0 * CELL * build.scale * (1.0 - into.clamp(0.0, 1.0)),
+        _ => 0.0,
+    };
+    DVec3::new(facing.cos() as f64, 0.0, facing.sin() as f64) * ahead as f64
+}
+
+/// Someone of `build` lying down in bed, `u` of the way (0 stood at the head of the bed,
+/// as they came to it, 1 abed as [`task_pose`] has them `lying`), their soles abed at
+/// `soles` and `facing` the way from the head to them: two steps down the bed, sitting
+/// down on it with the knees up, the legs put out along it, then lying back. Where the
+/// feet are drawn and the pose; `stood` is how they stand.
+pub fn into_bed(build: &Build, soles: DVec3, facing: f32, u: f32, stood: &Pose, lying: &Pose) -> (DVec3, Pose) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let smooth = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    // How far through it sitting down ends, and putting the legs out.
+    const SAT: f32 = 0.45;
+    const OUT: f32 = 0.65;
+    let u = u.clamp(0.0, 1.0);
+    let (up, down) = (stood.lift / CELL, lying.lift / CELL);
+    // Everything in cells, ahead along the bed from the soles abed and up from the floor.
+    let head_end = -0.92 * (CELLS - 3.0 + 3.0 * build.head);
+    let abed = Vec2::new(-9.0, down);
+    let body = stood.toward(lying, smooth(u));
+    let mut pose = Pose { arm: body.arm, fore: body.fore, head: body.head, ..*lying };
+    let feet = if u < OUT {
+        let (hip, foot, lift, lean) = if u < SAT {
+            let s = u / SAT;
+            let e = smooth(s);
+            let hip = Vec2::new(head_end, 9.0 + up).lerp(abed, e);
+            // One foot and then the other, each lifted as it goes.
+            let foot = |k: f32| {
+                let t = smooth((s - 0.4 * k) / 0.6);
+                Vec2::new(head_end, up.min(0.0)).lerp(Vec2::new(-5.0, 0.0), t) + Vec2::Y * 1.5 * (PI * t).sin()
+            };
+            (hip, [foot(0.0), foot(1.0)], up + (down - up) * e, 0.4 * (PI * s).sin())
+        } else {
+            let t = smooth((u - SAT) / (OUT - SAT));
+            let foot = Vec2::new(-5.0, 0.0).lerp(Vec2::new(0.0, down), t);
+            (abed, [foot; 2], down, 0.0)
+        };
+        for k in 0..2 {
+            let to = foot[k] - hip;
+            (pose.leg[k], pose.shin[k]) = reach(to.x, to.y);
+        }
+        (pose.lift, pose.lean, pose.lie) = (lift * CELL, lean, 0.0);
+        Vec2::new(hip.x, hip.y - 9.0 - lift)
+    } else {
+        // Lying back about the hips, the legs kept along the bed.
+        let lie = -FRAC_PI_2 * smooth((u - OUT) / (1.0 - OUT));
+        (pose.leg, pose.shin, pose.lie) = ([-(FRAC_PI_2 + lie); 2], [0.0; 2], lie);
+        Vec2::new(-9.0 - 9.0 * lie.sin(), -9.0 * lie.cos())
+    };
+    let c = (CELL * build.scale) as f64;
+    let (s, k) = facing.sin_cos();
+    (soles + DVec3::new(k as f64 * feet.x as f64, feet.y as f64, s as f64 * feet.x as f64) * c, pose)
 }
 
 /// A stool set under someone sitting where there is no seat of their own, outside their

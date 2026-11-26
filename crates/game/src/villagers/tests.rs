@@ -442,7 +442,8 @@ fn greeting_someone_stops_them_and_the_save_remembers() {
     assert!(said.line.contains(&said.town) || said.line.len() > 10, "{}", said.line);
     assert_eq!(journal.meet(&who.key(), &said.name, &said.town), 1);
     assert_eq!(journal.meet(&who.key(), &said.name, &said.town), 2);
-    // They stop and turn to the player.
+    // They stop and turn to the player, which takes them a moment (motion.rs).
+    v.real += 2.0;
     v.draw(feet, feet + DVec3::Y * m(1.6) as f64, 10.2, &mut out);
     let f = v.seen().iter().find(|f| f.who == who).unwrap();
     assert_eq!(f.task, Some(Task::Talk));
