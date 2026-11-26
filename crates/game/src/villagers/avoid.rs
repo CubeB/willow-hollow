@@ -526,6 +526,31 @@ struct Still {
     depth: f32,
 }
 
+/// How much someone walking among the bodies `near` is coming the other way along `walk`
+/// to where it passes `dc` along it, seen from `d` along it: from nothing while they are
+/// still far beyond it or off to the side, to wholly as they come up to it on the way.
+fn oncoming(walk: &Walk, d: f32, dc: f32, near: &[u32], bodies: &[Body]) -> f32 {
+    let clear = BODY * 2.0 + GAP;
+    let (from, to) = (d - MET - 3.0, d + LOOK);
+    let mut most = 0.0f32;
+    for &k in near {
+        let o = &bodies[k as usize];
+        let moving = o.moving * o.present;
+        if moving <= 0.0 {
+            continue;
+        }
+        beside(walk, d, from, to, o.at, o.at, |_, at, lat, _, _, t| {
+            let meeting = ramp((-o.heading.dot(t) - 0.1) / 0.6);
+            let by = 1.0 - ramp(((at - dc).abs() - clear) / AHEAD);
+            let on_way = 1.0 - ramp((lat.abs() - clear) / clear);
+            // Nothing yet as they come into what is looked at.
+            let seen = ramp((to - at) / 3.0);
+            most = most.max(moving * meeting * by * on_way * seen);
+        });
+    }
+    most
+}
+
 /// How far resident `n`, `d` along `route`, steps aside from it for the bodies `near` (by
 /// index in `bodies`): to the right of it above 0, to the left below, as far as the room
 /// beside it allows. `still` is for keeping those still in, between calls.
@@ -587,7 +612,14 @@ fn aside(route: &Route, n: usize, d: f32, near: &[u32], bodies: &[Body], still: 
         } else if !to_right && r_short + 0.05 < l_short {
             to_right = true;
         }
-        ask(o.weight * o.depth * if to_right { hi } else { lo });
+        // Someone coming the other way to about the same place: had each gone round on
+        // the side away from it, both would go round the same side, into each other. So
+        // as they come, whoever would go round to their left goes round to their right,
+        // as they keep to their right of each other, unless only the left has room (#204).
+        let oncoming = if to_right || l_short + 0.05 < r_short { 0.0 } else { oncoming(walk, d, o.dc, near, bodies) };
+        let w = o.weight * o.depth;
+        ask(w * (1.0 - oncoming) * if to_right { hi } else { lo });
+        ask(w * oncoming * hi);
     }
 
     // Someone walking: as they meet, each to their right of the other; abreast, apart;
