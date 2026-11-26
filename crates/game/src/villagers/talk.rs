@@ -188,56 +188,58 @@ pub fn ordinal(n: i64) -> String {
     }
 }
 
-/// The hour of the clock `hour` (0 to 24) is at, as it is said: "first light" near
-/// `sunrise`, "dusk" near `sunset`, "midday" and "midnight", and otherwise to the
-/// nearest half hour, with the part of the day it is in: "half past three in the
-/// afternoon".
-pub fn clock(hour: f32, sunrise: f32, sunset: f32) -> String {
-    let hour = hour.rem_euclid(24.0);
-    if (hour - sunrise).abs() < 0.5 {
-        return "first light".into();
+/// How fast someone walks the country, in metres an hour: an ordinary steady pace, with
+/// a little lost to stiles and hills.
+pub const WALKING: f32 = 4500.0;
+const MILE: f32 = 1609.0;
+
+/// How far `metres` is, roughly, as people say it: "a stone's throw", "just down the
+/// lane", "a mile or so", "a few miles".
+pub fn distance(metres: f32) -> String {
+    let miles = metres / MILE;
+    match metres {
+        d if d < 60.0 => "a stone's throw".into(),
+        d if d < 300.0 => "just down the lane".into(),
+        d if d < 900.0 => "not half a mile".into(),
+        _ if miles < 1.6 => "a mile or so".into(),
+        _ if miles < 3.5 => "a couple of miles".into(),
+        _ if miles < 8.0 => "a few miles".into(),
+        _ if miles < 20.0 => "a good many miles".into(),
+        _ => "a long way off".into(),
     }
-    if (hour - sunset).abs() < 0.4 {
-        return "dusk".into();
+}
+
+/// About how long a walk of `metres` takes at an ordinary pace (see [`WALKING`]), as
+/// people say it: "only a few minutes' walk", "about an hour's walk", "about half a day's
+/// walk", "more than a day's walk".
+pub fn walking(metres: f32) -> String {
+    let hours = metres / WALKING;
+    match hours {
+        h if h < 0.15 => "only a few minutes' walk".into(),
+        h if h < 0.35 => "about a quarter of an hour's walk".into(),
+        h if h < 0.7 => "about half an hour's walk".into(),
+        h if h < 1.4 => "about an hour's walk".into(),
+        h if h < 2.6 => "a couple of hours' walk".into(),
+        h if h < 4.5 => "about a morning's walk".into(),
+        h if h < 7.0 => "about half a day's walk".into(),
+        h if h < 11.0 => "a good day's walk".into(),
+        _ => "more than a day's walk".into(),
     }
-    let halves = (hour * 2.0).round() as i64;
-    let (whole, half) = (halves.div_euclid(2).rem_euclid(24), halves % 2 == 1);
-    match (whole, half) {
-        (12, false) => return "midday".into(),
-        (0, false) => return "midnight".into(),
-        _ => {}
-    }
-    let on_the_clock = if whole % 12 == 0 { 12 } else { whole % 12 };
-    let part = match whole {
-        0..=11 => "in the morning",
-        12..=16 => "in the afternoon",
-        17..=20 => "in the evening",
-        _ => "at night",
+}
+
+/// The part of the day `hour` falls in, said from `now`: "this morning", "this
+/// afternoon", "this evening", "tonight", or "in a while" if it is the part it is now.
+pub fn part_from(hour: f32, now: f32) -> &'static str {
+    let part = |h: f32| match h {
+        h if h < 12.0 => 0,
+        h if h < 17.0 => 1,
+        h if h < 21.0 => 2,
+        _ => 3,
     };
-    let said = number(on_the_clock);
-    if half { format!("half past {said} {part}") } else { format!("{said} {part}") }
-}
-
-/// A while of `hours`, as it is said: "a few minutes", "half an hour", "a couple of
-/// hours", "five hours".
-pub fn span(hours: f32) -> String {
-    let h = hours.max(0.0);
-    match h {
-        h if h < 0.2 => "a few minutes".into(),
-        h if h < 0.4 => "a quarter of an hour".into(),
-        h if h < 0.75 => "half an hour".into(),
-        h if h < 1.25 => "an hour".into(),
-        h if h < 1.75 => "an hour and a half".into(),
-        h if h < 2.5 => "a couple of hours".into(),
-        h => format!("{} hours", number(h.round() as i64)),
+    if part(hour) == part(now) {
+        return "in a while";
     }
-}
-
-/// A walk of `hours`, as it is said: "a few minutes' walk", "an hour's walk", "two hours'
-/// walk".
-pub fn walk(hours: f32) -> String {
-    let s = span(hours);
-    if s.ends_with('s') { format!("{s}' walk") } else { format!("{s}'s walk") }
+    ["this morning", "this afternoon", "this evening", "tonight"][part(hour)]
 }
 
 /// How far ahead day `n` from today is: "today", "tomorrow", "in three days", "in a
@@ -345,14 +347,6 @@ fn working(t: Task) -> bool {
 }
 
 impl<'a> Ctx<'a> {
-    fn sunrise(&self) -> f32 {
-        24.0 - day::sunset(self.date)
-    }
-
-    fn clock(&self, hour: f32) -> String {
-        clock(hour, self.sunrise(), day::sunset(self.date))
-    }
-
     fn seed(&self, k: i32) -> u32 {
         hash2(self.r.person.seed, k, 0x7a1c)
     }
@@ -451,11 +445,6 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// When they will be home to bed.
-    fn bed_at(&self) -> Option<f32> {
-        self.plan.stays.iter().rev().find(|s| is_bed(s)).map(|s| s.arrive).filter(|&h| h > self.hour && h < 24.0)
-    }
-
     /// The next market day, as days from today, if the settlement keeps one.
     fn market_in(&self) -> Option<i64> {
         let every = calendar::market_every(self.town.kind);
@@ -532,24 +521,12 @@ impl<'a> Ctx<'a> {
                 t if working(t) => t.word().into(),
                 _ => return None,
             },
-            "since" => self.clock(s.arrive),
-            "for" => span(self.hour - s.arrive),
-            "until" => self.clock(s.leave),
-            "left" => span(s.arrive - self.hour),
-            "due" => self.clock(s.arrive),
-            "woke" => self.clock(stays.first().filter(|b| is_bed(b))?.leave),
             "next" => self.spoken(&stays[self.next()?]),
-            "next_at" => self.clock(stays[self.next()?].arrive),
-            "next_in" => span(stays[self.next()? - 1].leave - self.hour),
+            "next_part" => part_from(stays[self.next()?].arrive, self.hour).into(),
             "evening" => self.spoken(&stays[self.evening()?]),
-            "evening_at" => self.clock(stays[self.evening()?].arrive),
-            "bed_at" => self.clock(self.bed_at()?),
-            "back_at" => self.clock(stays.iter().rev().find(|s| s.spot.inside != Some(AWAY) && !matches!(self.town.places.get(s.place).map(|p| p.what), Some(Where::Away(_))))?.leave),
-            "now" => self.clock(self.hour),
             "age" => number(self.age()),
             "years" => years(self.years_here()?),
             "market" => days_ahead(self.market_in()?),
-            "closes" => self.clock(calendar::MARKET_CLOSES),
             "festival" => self.festivals().0?.0.name().into(),
             "festival_in" => days_ahead(self.festivals().0?.1),
             "gone" => self.festivals().1?.0.name().into(),
@@ -676,11 +653,13 @@ impl<'a> Ctx<'a> {
                 let ways = self.ways();
                 if let Some(w) = ways.get(k % ways.len().max(1)) {
                     let d = w.at - flat(self.here);
-                    // The lanes wind: a little further than the crow flies.
-                    let hours = d.length() * 1.25 / day::PACE;
+                    // The lanes and the trails wind: a little further than the crow flies,
+                    // in the world's own metres.
+                    let metres = d.length() / worldgen::scale::m(1.0) * 1.25;
                     let look = |slot: &str| match slot {
                         "target" => Some(w.name.clone()),
-                        "walk" => Some(walk(hours)),
+                        "distance" => Some(distance(metres)),
+                        "walk" => Some(walking(metres)),
                         "compass" => Some(compass(d).to_string()),
                         s => self.slot(s),
                     };
@@ -770,36 +749,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_clock_is_said_as_people_say_it() {
-        let (rise, set) = (6.0, 18.0);
-        assert_eq!(clock(6.1, rise, set), "first light");
-        assert_eq!(clock(18.2, rise, set), "dusk");
-        assert_eq!(clock(12.1, rise, set), "midday");
-        assert_eq!(clock(0.1, rise, set), "midnight");
-        assert_eq!(clock(8.0, rise, set), "eight in the morning");
-        assert_eq!(clock(15.4, rise, set), "half past three in the afternoon");
-        assert_eq!(clock(19.0, rise, set), "seven in the evening");
-        assert_eq!(clock(22.0, rise, set), "ten at night");
-        assert_eq!(clock(12.5, rise, set), "half past twelve in the afternoon");
-        // Summer's first light comes sooner.
-        assert_eq!(clock(4.4, 4.5, 19.5), "first light");
-        assert_eq!(clock(6.0, 4.5, 19.5), "six in the morning");
+    fn the_way_is_said_in_rough_miles_and_a_walk_at_a_persons_pace() {
+        assert_eq!(distance(30.0), "a stone's throw");
+        assert_eq!(distance(150.0), "just down the lane");
+        assert_eq!(distance(600.0), "not half a mile");
+        assert_eq!(distance(1800.0), "a mile or so");
+        assert_eq!(distance(4000.0), "a couple of miles");
+        assert_eq!(distance(9000.0), "a few miles");
+        assert_eq!(distance(20000.0), "a good many miles");
+        assert_eq!(distance(60000.0), "a long way off");
+        assert_eq!(walking(150.0), "only a few minutes' walk");
+        assert_eq!(walking(2200.0), "about half an hour's walk");
+        assert_eq!(walking(4500.0), "about an hour's walk");
+        assert_eq!(walking(27000.0), "about half a day's walk");
+        assert_eq!(walking(40000.0), "a good day's walk");
+        assert_eq!(walking(80000.0), "more than a day's walk");
     }
 
     #[test]
-    fn a_while_is_said_in_round_terms() {
-        assert_eq!(span(0.05), "a few minutes");
-        assert_eq!(span(0.3), "a quarter of an hour");
-        assert_eq!(span(0.5), "half an hour");
-        assert_eq!(span(1.0), "an hour");
-        assert_eq!(span(1.5), "an hour and a half");
-        assert_eq!(span(2.2), "a couple of hours");
-        assert_eq!(span(4.6), "five hours");
-        assert_eq!(span(-1.0), "a few minutes");
-        assert_eq!(walk(0.1), "a few minutes' walk");
-        assert_eq!(walk(1.0), "an hour's walk");
-        assert_eq!(walk(3.0), "three hours' walk");
-        assert_eq!(walk(0.5), "half an hour's walk");
+    fn later_is_said_by_the_part_of_the_day_not_the_clock() {
+        assert_eq!(part_from(15.0, 9.0), "this afternoon");
+        assert_eq!(part_from(19.0, 9.0), "this evening");
+        assert_eq!(part_from(22.0, 18.0), "tonight");
+        assert_eq!(part_from(10.0, 9.0), "in a while");
     }
 
     #[test]

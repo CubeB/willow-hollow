@@ -86,98 +86,90 @@ You can buy things in {town} that never come out as far as {hamlet}.
 It's a fair walk in from {hamlet}, but there's no market like {town}'s.
 All of {hamlet} comes in for market day, near enough.
 
-# A conversation (the talk window): what they say to what the player asks. These place
-# things in time, read from the day they are keeping and the calendar, so the more slots:
+# A conversation (the talk window): what they say to what the player asks. They say
+# what they are about and roughly where they will be later, but never by the clock; the
+# calendar they do keep, and the years. The more slots:
 #   {place}       where they are now, or walking to ("the well", "home", "my stall")
 #   {doing}       the work they are at ("hoeing"), never just standing
-#   {since}       when they came to where they are ("first light", "eight in the morning")
-#   {for}         how long they have been there ("half an hour")
-#   {until}       when they leave it
-#   {left}, {due} how long until they get where they are walking to, and the hour
-#   {woke}        when they got up
-#   {next}, {next_at}, {next_in}  where they go next, at what hour, and how soon they set off
-#   {evening}, {evening_at}       where they spend the evening, out of the house, and from when
-#   {bed_at}      when they will be home to bed
-#   {back_at}     when someone in from a hamlet starts back
-#   {now}         the hour it is
-#   {age}, {years}  how old a child is; how long someone has lived there
-#   {market}      the next market day ("in three days"); {closes} the hour the stalls close
+#   {next}        where they go next, out of where they are
+#   {next_part}   the part of the day they go there: "this morning", "this afternoon",
+#                 "this evening", "tonight" or "in a while"
+#   {evening}     where they spend the evening, out of the house
+#   {age}, {years}  how old a child or an elder is; how long someone has lived there
+#   {market}      the next market day ("in three days")
 #   {festival}, {festival_in}     the next festival and how far off ("in a fortnight")
 #   {gone}, {gone_ago}            the last festival and how long back ("a week back")
 #   {today_festival}              the festival today
-#   {weekday}, {rest_in}          the day of the week ("third"); how far off the day of rest
-#   {season_day}  the day of the season ("fourth")
+#   {weekday}     the day of the week ("third"); {season_day} the day of the season
+#   {target}, {distance}, {compass}, {walk}  asking the way: where to, how far ("a mile or
+#                 so", "a few miles"), which way ("north-west"), and about how long a walk
+#                 at an ordinary pace ("about half a day's walk")
 # As before, a line with a slot there is nothing for is never picked.
 
 [doing work]
-I've been {doing} at {place} since {since}, and there's a good while in it yet.
-{for} of {doing} at {place} so far. It's steady work.
-Out at {place} since {since}. I'll be done about {until}.
-At {place} since {since}. That's {season} for you: never a spare hour.
-I've been at {place} {for} now. I'll stop about {until}.
+Just {doing} at {place}. There's a good while in it yet.
+{doing} at {place}, as ever. It's steady work.
+I'm at {place}, {doing}. That's {season} for you: never a spare hour.
 
 [doing stall]
-I've had my stall out since {since}. I'll pack it away about {until}.
-Been at my stall since {since}. Trade's been fair, for {season}.
-I'll be at my stall until {until}, so come back if you think of anything.
+Minding my stall. Trade's been fair, for {season}.
+I've my stall to keep, so I can't stop long. Come back if you think of anything.
 
 [doing home]
-Just seeing to things at home. I've been in since {since}.
-I'm about the house till {until}, more or less.
-Home since {since}, and plenty to be getting on with.
+Just seeing to things at home.
+I'm about the house today, more or less.
+At home, and plenty to be getting on with.
 
 [doing about]
-I've been at {place} {for}, passing the time.
-Came down to {place} about {since}. It's a pleasant spot at this hour.
-Only stopping at {place} a while. I'll be off about {until}.
+Passing the time at {place}. It's a pleasant spot.
+Only stopping at {place} a while.
+I've come down to {place} for a breath of air.
 
 [doing walking]
-I'm on my way to {place}. I'm wanted there by {due}.
-Off to {place}. I'll be there in {left}, if I don't stop to talk too long.
-Just walking over to {place}. It's {now} already, and I meant to be there by {due}.
+I'm on my way to {place}.
+Off to {place}, if I don't stop to talk too long.
+Just walking over to {place}. I meant to be there by now.
 
 [doing child]
-I've been at {place} since {since}! I'm to be home by {bed_at}.
-I came out to {place} about {since}. I've been up since {woke}.
-Playing! I've been at {place} {for}.
+I'm playing at {place}!
+I came out to {place}. Don't tell anyone.
+Playing! It's much better at {place} than at home.
 
 [doing child home]
-I'm at home. I've been in since {since}, but I'll be out again soon.
-I have to stay in till {until}. Then I'm off to {next}!
+I'm at home. I'll be out again soon.
+I have to stay in a bit. Then I'm off to {next}!
 
 [doing visitor]
-We walked in from {hamlet} this morning, for the market. We start back about {back_at}.
-I've been at {place} since {since}. We're back off to {hamlet} about {back_at}.
-In from {hamlet} for the day. We'll be on the road home by {back_at}.
+We walked in from {hamlet} for the market. It's a long road back.
+In from {hamlet} for the day, for the stalls.
+Just looking round {place} before we start back for {hamlet}.
 
 [doing rest]
 It's the rest day, so nobody wants anything of me till tomorrow.
 It's the day of rest. I'm taking it slowly.
 
 [later next]
-In {next_in} I'll be off to {next}.
-I'll be at {next} by {next_at}, if you're looking for me.
-Next it's {next}, about {next_at}.
-I'm due at {next} about {next_at}.
+I'll be off to {next} {next_part}.
+You'll find me at {next} {next_part}, if you're looking for me.
+Next it's {next}, {next_part}.
 
 [later evening]
-Come evening you'll find me at {evening}, from about {evening_at}.
-I'll be at {evening} come evening. Look in, if you're about.
-After that, {evening} from {evening_at} or so.
+Come evening you'll find me at {evening}.
+I'll be at {evening} this evening. Look in, if you're about.
 
 [later bed]
-Then supper, and bed by {bed_at}.
-And I'll be in my bed by {bed_at}, I should think.
+Then home, and an early night.
+And then supper, and bed.
 
 [later done]
-Nothing more for me today but home and bed, about {bed_at}.
-I'm done for the day, near enough. Home by {bed_at}.
+Nothing more for me today but home and bed.
+I'm done for the day, near enough.
 Only home, and bed. It's been a long day.
 
 [later here]
-I'm here the rest of the day, till {bed_at} or so. There's always something wants doing.
-Here till bedtime, near enough. That's about {bed_at}.
-No further than {place} today. Find me here till {bed_at} or so.
+I'm here the rest of the day. There's always something wants doing.
+Here till bedtime, near enough.
+No further than {place} today.
 
 [place born]
 Born and raised in {town}, and never wanted to be anywhere else.
@@ -200,8 +192,7 @@ I'm {age}. I'm going to be a {trade} when I'm grown, maybe.
 I've been in {town} since I was born. That's {age} years.
 
 [day date]
-It's the {season_day} day of {season}, and the {weekday} day of the week. About {now}, by the sun.
-It's {now}, or thereabouts, on the {season_day} day of {season}.
+It's the {season_day} day of {season}, and the {weekday} day of the week.
 The {weekday} day of the week, and well into {season} now.
 
 [day child]
@@ -209,14 +200,14 @@ It's {season}! I don't know which day. Is it a market day?
 It's the {weekday} day of the week. I know because I counted.
 
 [market today]
-It's market day! The stalls are out till {closes}, so you've time yet.
-Market day today. Everyone's on the green till {closes}.
-It's market day, and {town} is full of folk. They pack up about {closes}.
+It's market day! The stalls are out till the afternoon, so you've time yet.
+Market day today. Everyone's on the green.
+It's market day, and {town} is full of folk.
 
 [market next]
 The next market's {market}. All of {town} turns out for it.
 Market's {market}. Come back for it, if you're still about.
-We've a market {market}. The stalls go up early, about eight.
+We've a market {market}. The stalls go up early.
 
 [market none]
 We've no market of our own. Folk walk over to {neighbour} for that.
@@ -241,14 +232,13 @@ It's the day of rest, so don't expect much of anyone.
 It's the rest day. The work will keep till tomorrow.
 
 [way]
-{target}? It's {walk} to the {compass}.
-Head {compass} for {target}. It's {walk}, at an easy pace.
-{target} lies {compass} of here. Call it {walk}.
-Go {compass}, and you'll come to {target} in {walk}, near enough.
+{target}? It's {distance} to the {compass}, {walk}.
+Head {compass} for {target}. It's {distance}, {walk}.
+{target} lies {distance} to the {compass}. {walk}, at an easy pace.
 
 [way child]
-{target} is that way, to the {compass}! It's {walk}, I think.
-I know where {target} is! Over to the {compass}. It's {walk}, but I run it quicker.
+{target} is that way, to the {compass}! It's {distance}, I think.
+I know where {target} is! Over to the {compass}, {distance}. I could run it.
 
 [farewell]
 Mind how you go.
@@ -259,7 +249,7 @@ Go well. And don't be a stranger in {town}.
 [farewell friend]
 Until next time, friend.
 Off you go, then. {town}'s always glad to see you.
-Mind how you go. I'll be at {next} about {next_at} if you want me.
+Mind how you go. I'll be at {next} {next_part}, if you want me.
 
 [farewell child]
 Bye!

@@ -1267,6 +1267,8 @@ fn what_people_say_fills_and_keeps_to_their_day() {
                         assert!(!line.contains('{') && !line.contains('}'), "{topic:?}: {line}");
                         assert!(!line.to_lowercase().contains("the the "), "{topic:?}: {line}");
                         assert!(line.len() > 3, "{topic:?}: '{line}'");
+                        // Never by the clock.
+                        assert!(["half past", "first light", " at night", "in the morning", "in the afternoon", "o'clock"].iter().all(|w| !line.contains(w)), "{topic:?}: {line}");
                     }
                     // Where they say they are is where their day has them now.
                     let plan = &plans[n];
@@ -1276,7 +1278,8 @@ fn what_people_say_fills_and_keeps_to_their_day() {
                     {
                         let place = c.spoken(&plan.stays[i]);
                         let doing = &said.iter().find(|s| s.0 == talk::Topic::Doing).unwrap().1;
-                        let named = said[0].1.contains(&place) || doing.contains(&place) || doing.contains("since") || doing.contains("till") || doing.contains("until");
+                        let lower = doing.to_lowercase();
+                        let named = lower.contains(&place.replace("the garden", "garden")) || (place == "my stall" && lower.contains("stall")) || (place == "home" && (lower.contains("home") || lower.contains("house")));
                         assert!(named, "{} at {place} at {hour}: '{doing}'", c.r.person.name);
                     }
                 }

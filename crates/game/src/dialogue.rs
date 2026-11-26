@@ -81,6 +81,9 @@ const INK: egui::Color32 = egui::Color32::from_rgb(240, 236, 226);
 const SAID: egui::Color32 = egui::Color32::from_rgb(236, 214, 150);
 const FAINT: egui::Color32 = egui::Color32::from_rgb(160, 168, 176);
 const ASKED: egui::Color32 = egui::Color32::from_rgb(130, 138, 148);
+const HOVER: egui::Color32 = egui::Color32::from_rgb(52, 62, 76);
+/// The height of a row of choices.
+const ROW: f32 = 24.0;
 /// The window's width inside its margins, and how high above the foot of the view it
 /// stands: low and wide rather than tall, the choices two to a row, so that it takes no
 /// more than about a third of the view and whoever is talking stands clear above it (the
@@ -111,6 +114,9 @@ pub fn show(ctx: &egui::Context, talk: &Talk) -> Option<usize> {
     egui::Area::new(egui::Id::unique("talk")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -LIFT]).fade_in(false).show(ctx, |ui| {
         egui::Frame::new().fill(PANEL).stroke(egui::Stroke::new(1.0, EDGE)).corner_radius(10).inner_margin(egui::Margin::symmetric(18, 12)).show(ui, |ui| {
             ui.set_width(wide);
+            // Words to read and choose, not text to select: no selection highlight, and
+            // no text cursor over them.
+            ui.style_mut().interaction.selectable_labels = false;
             ui.horizontal(|ui| {
                 ui.label(text(&talk.name, 19.0, INK).strong());
                 ui.label(text(&talk.about, 14.0, FAINT));
@@ -131,21 +137,34 @@ pub fn show(ctx: &egui::Context, talk: &Talk) -> Option<usize> {
             }
             ui.label(text(&talk.said, 16.0, SAID));
             ui.add_space(6.0);
-            egui::Grid::new("talk choices").num_columns(2).spacing([28.0, 3.0]).min_col_width((wide - 28.0) / 2.0).show(ui, |ui| {
-                for (k, (topic, words)) in talk.choices.iter().enumerate() {
-                    let color = if talk.done.contains(topic) { ASKED } else { INK };
-                    let label = ui.add(egui::Label::new(text(format!("{}.  {words}", k + 1), 14.0, color)).sense(egui::Sense::click()));
-                    if label.hovered() {
-                        ui.painter().rect_stroke(label.rect.expand(2.0), 3.0, egui::Stroke::new(1.0, EDGE), egui::StrokeKind::Outside);
+            // Each choice a row the width of its column, lit under the pointer, which shows
+            // a hand over it, as a button does.
+            let gap = 12.0;
+            let column = (wide - gap) / 2.0;
+            for (row, pair) in talk.choices.chunks(2).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (j, (topic, words)) in pair.iter().enumerate() {
+                        let k = row * 2 + j;
+                        let (rect, response) = ui.allocate_exact_size(egui::vec2(column, ROW), egui::Sense::click());
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let lit = response.hovered();
+                        if lit {
+                            ui.painter().rect_filled(rect, 4.0, HOVER);
+                        }
+                        let color = match (lit, talk.done.contains(topic)) {
+                            (true, _) => SAID,
+                            (false, true) => ASKED,
+                            (false, false) => INK,
+                        };
+                        let font = egui::FontId::proportional(14.0);
+                        ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, format!("{}.  {words}", k + 1), font, color);
+                        if response.clicked() {
+                            picked = Some(k);
+                        }
                     }
-                    if label.clicked() {
-                        picked = Some(k);
-                    }
-                    if k % 2 == 1 {
-                        ui.end_row();
-                    }
-                }
-            });
+                });
+            }
             ui.add_space(4.0);
             ui.label(text("A number or a click to speak.  Esc to take your leave.  The world waits while you talk.", 11.0, FAINT));
         });
