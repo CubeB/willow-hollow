@@ -464,7 +464,10 @@ pub fn build(c: &Continent, seed: u32) -> Land {
                 } else {
                     // The rings fray: a slow noise moves each a little in or out.
                     let fray = fbm2(seed ^ 0x1a2d, (ox + p.x as f64) / m64(90.0), (oz + p.y as f64) / m64(90.0), 2, 2.0, 0.5) * 0.09;
-                    let near = 1.0 - (d - farm.radius).max(0.0) / farm.reach + fray;
+                    // And a slower one pushes whole lobes of the land out and pulls others
+                    // in, so even on open level ground the worked land is never a ring.
+                    let lobe = fbm2(seed ^ 0x1a2e, (ox + p.x as f64) / m64(260.0), (oz + p.y as f64) / m64(260.0), 2, 2.0, 0.5) * 0.22;
+                    let near = 1.0 - (d - farm.radius).max(0.0) / (farm.reach * (1.0 + lobe)) + fray;
                     // Poor ground is worked less hard than its distance alone would have it.
                     (near * (0.25 + 0.75 * suit[k])).clamp(0.0, 0.99)
                 };

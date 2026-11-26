@@ -1136,7 +1136,9 @@ impl GameWorld {
                     } else {
                         // With the crop it carries this year (#207).
                         let plot = farmland::rotation::rotated(*plot, self.seed, lives.when);
-                        field = Some(plot);
+                        // Up by the houses a meadow or a pasture fades into their grass.
+                        let roll = farmland::crops::roll(self.seed ^ 0xfade, wx as i32, wz as i32);
+                        field = (!farmland::fields::fades(&continent.land, &plot, lx0 + px as i32, lz0 + pz as i32, roll)).then_some(plot);
                         if let Some(ground) = farmland::crops::ground(plot.crop, col) {
                             skin.0 = ground;
                         }

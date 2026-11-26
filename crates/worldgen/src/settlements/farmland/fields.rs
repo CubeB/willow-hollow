@@ -12,6 +12,13 @@
 //! An old settlement's fields are small, and its arable cut into strips along the
 //! contour; a young one's are big ragged clearings run together from several, as are the
 //! fields out in the pasture and the rough of any settlement.
+//!
+//! Next the houses lies a margin of grass, hay meadow, common pasture and rough ground
+//! going to scrub, before the first ploughed field or orchard, wider one way round a
+//! place than another (see [`margin`]). A field is only ploughed if all of it lies out
+//! past the margin, so the plough begins at a hedge and never at a ring about the houses;
+//! and the grass fields' long grass and grazing thin out over their last few metres to
+//! the houses (see [`fades`]).
 
 use glam::{Vec2, vec2};
 
@@ -344,6 +351,75 @@ pub fn bend(seed: u32, wx: f64, wz: f64) -> Vec2 {
         + vec2(perlin2(seed ^ 0xf1e4, wx / m64(13.0), wz / m64(13.0)), perlin2(seed ^ 0xf1e5, wx / m64(13.0), wz / m64(13.0))) * m(2.2)
 }
 
+/// How far out from a settlement's edge the margin of grass about it runs at
+/// continent-local `p` of `c`, before the first ploughed field, in voxels: a slow noise
+/// carries it in and out round the place, so its edge is never a ring, and a young place's
+/// clearing is raggeder and wider than an old one's. `seed` is the world's.
+pub fn margin(c: &Continent, seed: u32, farm: &Farm, p: Vec2) -> f32 {
+    let (wx, wz) = ((c.desc.mx * MACRO_SIZE) as f64 + p.x as f64, (c.desc.mz * MACRO_SIZE) as f64 + p.y as f64);
+    let n = (0.5 + 0.6 * fbm2(seed ^ 0x3a7e, wx / m64(48.0), wz / m64(48.0), 2, 2.0, 0.5)).clamp(0.0, 1.0);
+    let age = match farm.age {
+        Age::Young => 1.3,
+        Age::Established => 1.0,
+        Age::Ancient => 0.8,
+    };
+    (m(2.0) + m(20.0) * n) * age
+}
+
+/// How far a field's ground can reach toward the houses from the seeded point it is cut
+/// about, beyond what [`margin`] leaves: a field is never ploughed unless all of it lies
+/// out past the margin, so the grass ends at its hedge and not at a ring.
+const REACH_IN: f32 = m(16.0);
+
+/// Whether the field kept at lattice cell `(i, j)` lies (any part of it) within the
+/// margin of grass next the houses of `farm`: measured from the seeded points of every
+/// cell run together into it, so that each column of the field finds the same.
+fn within_margin(c: &Continent, seed: u32, key: u32, farm: &Farm, i: i32, j: i32) -> bool {
+    let near = |s: Vec2| farm.at.distance(s) - farm.radius - margin(c, seed, farm, s) < REACH_IN;
+    let s = site(key, i, j);
+    if farm.at.distance(s) - farm.radius > LATTICE * 3.0 + m(24.0) * 1.3 {
+        return false;
+    }
+    if near(s) {
+        return true;
+    }
+    // A field is run together only from the cells of its own pair of rows and columns
+    // (see [`merged`]), the kept one first.
+    (0..=1).any(|dj| (0..=1).any(|di| (di, dj) != (0, 0) && merged(&c.land, key, i + di, j + dj) == (i, j) && near(site(key, i + di, j + dj))))
+}
+
+/// What the margin of grass next the houses is, field by field: hay meadow for the
+/// longer grass, the common pasture, and rough ground going to scrub. `a` is a roll of
+/// the dice for the field.
+fn margin_crop(a: f32) -> Crop {
+    match a {
+        a if a < 0.3 => Crop::Hay,
+        a if a < 0.75 => Crop::Pasture,
+        _ => Crop::Rough,
+    }
+}
+
+/// Whether the column at continent-local `(lx, lz)` of field `plot` grows only the plain
+/// grass of the place, as a settlement's own ground does, though it is in the field:
+/// where a grass field comes up to the houses, its long grass and its grazing thin out
+/// over the last few metres, unevenly, so it fades into the ground of the yards instead
+/// of stopping at their edge. `roll` is the column's own, 0 to 1.
+pub fn fades(land: &Land, plot: &Plot, lx: i32, lz: i32, roll: f32) -> bool {
+    if plot.crop.tilled() || plot.crop.trees() || plot.crop == Crop::Paddy {
+        return false;
+    }
+    let Some(farm) = land.farms.get(plot.owner) else { return false };
+    let from = farm.at.distance(vec2(lx as f32 + 0.5, lz as f32 + 0.5)) - farm.radius;
+    if from > FADE {
+        return false;
+    }
+    let t = (from / FADE).clamp(0.0, 1.0);
+    roll > t * t * (3.0 - 2.0 * t)
+}
+
+/// How far out from a settlement's edge a grass field fades in (see [`fades`]).
+const FADE: f32 = m(14.0);
+
 /// [`plot`], with how the field was cut (see [`Found`]).
 pub fn locate(c: &Continent, seed: u32, lx: i32, lz: i32) -> Option<Found> {
     let land = &c.land;
@@ -392,6 +468,11 @@ pub fn locate(c: &Continent, seed: u32, lx: i32, lz: i32) -> Option<Found> {
     };
     let farm = &land.farms[farm_index];
     let mut crop = crop_for(c, farm, s, managed, roll(key, i, j, 3));
+    // Next the houses the plough and the orchards give way to grass first (see
+    // [`margin`]).
+    if (crop.tilled() || crop.trees()) && within_margin(c, seed, key, farm, i, j) {
+        crop = margin_crop(roll(key, i, j, 9));
+    }
     let (down, slope) = fall(c, s);
     let along = if slope > 0.03 {
         vec2(-down.y, down.x)
@@ -574,6 +655,51 @@ mod tests {
         }
         assert!(worked > 100, "only {worked} columns in fields");
         assert!(seen.len() >= 4, "only {seen:?} grown");
+    }
+
+    /// The plough does not begin at a ring about the houses (the owner's "perfect circles
+    /// around villages where it turns from grass to farmland"): round each settlement the
+    /// first ploughed ground lies nearer in one way and further out another, by a good many
+    /// metres, and next the houses there is grass, never plough.
+    #[test]
+    fn the_plough_begins_at_no_ring_about_the_houses() {
+        let w = GameWorld::with_config(3, SimConfig { size: 256 });
+        let c = w.continent(0, 0);
+        let (mut rounded, mut varied, mut touching, mut edge) = (0, 0, 0, 0);
+        for f in &c.land.farms {
+            // Out each way, how far past the edge the first ploughed column lies.
+            let mut first = Vec::new();
+            for a in 0..96 {
+                let dir = Vec2::from_angle(a as f32 / 96.0 * std::f32::consts::TAU);
+                for s in 0..(f.reach / 2.0) as i32 {
+                    let p = f.at + dir * (f.radius + s as f32 * 2.0);
+                    if plot(&c, w.seed(), p.x as i32, p.y as i32).is_some_and(|q| q.crop.tilled()) {
+                        first.push(s as f32 * 2.0);
+                        break;
+                    }
+                }
+            }
+            // Nothing ploughed right up against the houses.
+            for a in 0..720 {
+                let p = f.at + Vec2::from_angle(a as f32 / 720.0 * std::f32::consts::TAU) * (f.radius + 1.0);
+                edge += 1;
+                touching += plot(&c, w.seed(), p.x as i32, p.y as i32).is_some_and(|q| q.crop.tilled()) as u32;
+            }
+            if first.len() < 12 {
+                continue;
+            }
+            rounded += 1;
+            let mean = first.iter().sum::<f32>() / first.len() as f32;
+            let spread = (first.iter().map(|d| (d - mean).powi(2)).sum::<f32>() / first.len() as f32).sqrt();
+            let (lo, hi) = first.iter().fold((f32::MAX, 0.0f32), |(lo, hi), &d| (lo.min(d), hi.max(d)));
+            println!("{:?} {:?} r {:.0}: plough from {lo:.0} to {hi:.0} past the edge, mean {mean:.0}, spread {spread:.1}, {} ways", f.kind, f.age, f.radius, first.len());
+            if spread > m(4.0) && hi - lo > m(15.0) && lo > m(1.0) {
+                varied += 1;
+            }
+        }
+        assert!(rounded >= 4, "only {rounded} settlements with ploughland about them");
+        assert!(varied * 10 >= rounded * 9, "only {varied} of {rounded} settlements' plough begins nearer one way than another");
+        assert!(touching * 200 <= edge, "{touching} of {edge} columns just outside the houses are ploughed");
     }
 
     #[test]
