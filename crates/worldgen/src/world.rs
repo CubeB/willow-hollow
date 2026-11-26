@@ -556,12 +556,26 @@ impl GameWorld {
         let sampler = Sampler::new(&c, self.seed, lx0, lz0, span + 2);
         let columns: Vec<Column> = (0..n * n).map(|i| sampler.column(lx0 + (i / n) as i32, lz0 + (i % n) as i32)).collect();
         let picked = self.picked.read().expect("picked columns poisoned");
+        // The ground the fields' fixtures keep clear, as the chunks clear it: nothing
+        // grows under a trough, a haystack or a row of skeps, so no bee is sent to a
+        // flower there (#206).
+        let lives = self.lives(mx, mz, &c);
+        let mut mown = Vec::new();
+        for cz in lz0.div_euclid(CHUNK)..=(lz0 + n as i32).div_euclid(CHUNK) {
+            for cx in lx0.div_euclid(CHUNK)..=(lx0 + n as i32).div_euclid(CHUNK) {
+                mown.extend(c.land.fixtures.at(cx, cz, self.seed, &lives).into_iter().map(|(_, r)| r));
+            }
+        }
         let mut out = Vec::new();
         for px in 1..n - 1 {
             for pz in 1..n - 1 {
                 let col = &columns[px * n + pz];
                 let (wx, wz) = (x0 - 1 + px as i32, z0 - 1 + pz as i32);
                 if picked.contains(&(wx, wz)) {
+                    continue;
+                }
+                let (qx, qz) = (lx0 + px as i32, lz0 + pz as i32);
+                if mown.iter().any(|(a, b)| qx >= a.x && qx <= b.x && qz >= a.y && qz <= b.y) {
                     continue;
                 }
                 let ground = |x: usize, z: usize| columns[x * n + z].ground;

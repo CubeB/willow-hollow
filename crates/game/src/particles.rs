@@ -259,7 +259,7 @@ pub struct Surroundings<'a> {
     /// The bees' and wasps' nests near the player, and the flowers in bloom about them,
     /// which the bees fly out to (see insects.rs).
     pub nests: &'a [worldgen::features::nests::Nest],
-    pub forage: &'a [(DVec3, [f32; 3])],
+    pub forage: &'a [crate::insects::Colony],
     /// The hour of the day, 0 to 24: dusk is told from dawn by it.
     pub hour: f32,
 }
@@ -289,7 +289,7 @@ pub struct Particles {
     rng: u32,
     bird_timer: f32,
     flocks: Vec<Flock>,
-    insects: crate::insects::Insects,
+    pub insects: crate::insects::Insects,
     /// A murmuration on the odd late autumn evening (starlings.rs).
     pub starlings: crate::starlings::Starlings,
     /// Each leaf site's shedding weight and leaf colour this frame (see `shedding`).

@@ -398,3 +398,24 @@ fn nests_are_found_where_the_chunks_build_them() {
     }
     assert!(built * 10 >= nests.len() * 9, "only {built} of {} nests are in the chunks", nests.len());
 }
+
+/// No flower is named on ground a fixture of the fields keeps clear (#206): the chunks
+/// grow none under a trough, which always stands, so neither should the list the bees and
+/// butterflies are sent to.
+#[test]
+fn no_flower_is_named_under_a_fixture() {
+    use crate::settlements::farmland::fixtures::What;
+    let w = world();
+    let c = w.continent(0, 0);
+    let (mut looked, mut about) = (0, 0);
+    for f in c.land.fixtures.list.iter().filter(|f| f.what == What::Trough).take(40) {
+        let (lo, hi) = f.area;
+        let flowers = w.flowers_standing(lo.x - 6, lo.y - 6, (hi - lo).max_element() + 13);
+        for (at, _) in &flowers {
+            assert!(!(lo.x..=hi.x).contains(&at.x) || !(lo.y..=hi.y).contains(&at.z), "a flower at {at} under a {:?} from {lo} to {hi}", f.what);
+        }
+        looked += 1;
+        about += flowers.len();
+    }
+    assert!(looked > 0 && about > 0, "{looked} fixtures looked at, {about} flowers about them");
+}

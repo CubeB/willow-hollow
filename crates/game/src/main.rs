@@ -1051,14 +1051,23 @@ fn scan_surroundings(
     // And the nearest of the hives people keep, whose bees work the same flowers (#202):
     // a few, as an apiary's row would otherwise fill the air with bees.
     nests.extend(world.hives_near(cx, cz, m(insects::NEST_SIGHT as f32) as i32).into_iter().take(4));
+    // The nearest few colonies of bees, each with its ways to the flowers about it, clear
+    // of whatever the chunks have standing between (#206).
     let mut forage = Vec::new();
-    for n in nests.iter().filter(|n| n.kind == worldgen::features::nests::NestKind::Bees && insects::on_the_wing(n.kind, date)).take(3) {
+    let mut bees: Vec<_> = nests.iter().filter(|n| n.kind == worldgen::features::nests::NestKind::Bees && insects::on_the_wing(n.kind, date)).copied().collect();
+    bees.sort_by(|a, b| a.mouth().distance(camera).total_cmp(&b.mouth().distance(camera)));
+    for n in bees.into_iter().take(4) {
         let reach = m(insects::FORAGE as f32) as i32;
+        let mut blooms = Vec::new();
         for (at, flower) in world.flowers_standing(n.door.x - reach, n.door.z - reach, 2 * reach + 1) {
             if flower.blooming_at(date, at.x, at.z) && !flower.is_mushroom() {
-                forage.push((at.as_dvec3(), to_linear(flower.color())));
+                blooms.push(at);
             }
         }
+        use player::Voxels;
+        let c = insects::colony(n, &blooms, &mut |q| voxels.kind(q.x, q.y, q.z) != voxel::Kind::Air);
+        log::debug!("bees at {}: {} flowers in bloom, ways to {} of them", n.door, blooms.len(), c.routes.len());
+        forage.push(c);
     }
     (biome, leaves, flowers, low_ground(world, cx, cz), sticks, (nests, forage))
 }
@@ -1080,7 +1089,7 @@ fn low_ground(world: &GameWorld, cx: i32, cz: i32) -> f32 {
 type Scan = (worldgen::biome::Biome, Leaves, Spots, f32, Vec<fallen::Stick>, Bees);
 
 /// The nests of bees and wasps near, and the flowers in bloom about them.
-type Bees = (Vec<worldgen::features::nests::Nest>, Spots);
+type Bees = (Vec<worldgen::features::nests::Nest>, Vec<insects::Colony>);
 
 /// Runs [`scan_surroundings`] on its own thread. The scan can touch dozens of chunk
 /// columns that aren't cached, which would stall a frame.
@@ -3533,6 +3542,8 @@ fn main() -> Result<()> {
         chimneys.update(0.0, &world, camera.pos, env.time);
         log::info!("{} chimneys smoking near at {:.1} h", chimneys.smoking().len(), env.time);
         let mut particles = Particles::new();
+        // The bees' day at the renderer's clock, so two stills can show them moving.
+        particles.insects.clock = std::env::var("VOXEL_CLOCK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
         if opts.murmuration {
             particles.starlings.forced = Some(camera.forward());
         }
@@ -3566,6 +3577,7 @@ fn main() -> Result<()> {
             };
             particles.update(1.0 / 60.0, &surroundings, &mut voxels);
         }
+        log::info!("{} bees out about {} colonies", particles.insects.bees_out(), nests.1.len());
         log::info!("season {:.2} ({}), biome {biome:?}, ground {:?}", env.date, season::month_name(env.date), weather.ground(env.date, warmth));
         // Crows on a map made at once, and any set out as --crows says, given the same
         // seconds of life as the rest.
