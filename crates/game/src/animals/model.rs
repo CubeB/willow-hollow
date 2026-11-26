@@ -409,6 +409,9 @@ fn colour(l: &mut Look, kind: Kind, role: Role, d: &mut Dice) {
     };
     match kind {
         Chicken => {
+            // The farmyard's breeds: white, black, buff, red with a black tail, silver
+            // grey, partridge brown, a white with a black hackle and tail as a Sussex,
+            // the slate blue of an Andalusian, and the grey of a cuckoo.
             let (body, neck, tail) = d.pick(&[
                 ((WHITE, WHITE, WHITE), 3.0),
                 ((BLACK, BLACK, BLACK), 2.0),
@@ -416,10 +419,18 @@ fn colour(l: &mut Look, kind: Kind, role: Role, d: &mut Dice) {
                 (([0x8a, 0x4a, 0x26], [0xb0, 0x6a, 0x30], BLACK), 4.0),
                 (([0x8c, 0x8a, 0x86], [0xa4, 0xa2, 0x9c], [0x5a, 0x58, 0x56]), 1.5),
                 ((BROWN, [0xc0, 0x84, 0x3c], BLACK), 2.0),
+                ((WHITE, [0x4a, 0x4c, 0x4a], BLACK), 2.0),
+                (([0x5e, 0x6c, 0x7a], [0x3e, 0x46, 0x50], [0x3a, 0x42, 0x4c]), 1.0),
+                (([0x9a, 0x98, 0x92], [0xb4, 0xb2, 0xac], [0x6e, 0x6c, 0x68]), 1.0),
             ]);
             set_hen(l, body, neck, tail);
-            l.socks = if d.chance(0.6) { [0xd6, 0xb4, 0x48] } else { [0x6a, 0x6e, 0x70] };
-            l.comb = Some(COMB);
+            // A brown hen's breast a shade warmer, a partridge's wings darker.
+            if body == BROWN {
+                (l.breast, l.wing) = ([0x7a, 0x52, 0x30], [0x4a, 0x30, 0x1c]);
+            }
+            l.socks = if body == WHITE && d.chance(0.5) { [0xe2, 0xcc, 0xb8] } else if d.chance(0.6) { [0xd6, 0xb4, 0x48] } else { [0x6a, 0x6e, 0x70] };
+            // A hen off lay has a paler comb.
+            l.comb = Some(if !male && d.chance(0.25) { [0xb4, 0x4c, 0x3c] } else { COMB });
             if male {
                 // The cock: a red-gold cape and a dark tail when he is not all one colour.
                 if body != WHITE && body != BLACK {
@@ -728,11 +739,14 @@ pub struct Pose {
     pub afloat: bool,
     /// A bird's wings out from its sides, 0 to 1, as it runs or flutters.
     pub flap: f32,
+    /// A hen scratching at the ground: how far a foot rakes back, 0 to 1, the near foot
+    /// when positive and the off one when negative.
+    pub scratch: f32,
 }
 
 impl Default for Pose {
     fn default() -> Self {
-        Pose { stride: 0.0, gait: Gait::Walk, reach: 0.0, graze: 0.0, alert: 0.0, look: 0.0, ears: 0.0, tail: 0.0, pitch: 0.0, afloat: false, flap: 0.0 }
+        Pose { stride: 0.0, gait: Gait::Walk, reach: 0.0, graze: 0.0, alert: 0.0, look: 0.0, ears: 0.0, tail: 0.0, pitch: 0.0, afloat: false, flap: 0.0, scratch: 0.0 }
     }
 }
 
@@ -1165,9 +1179,138 @@ fn draw_bird(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &
     }
 }
 
+/// Draws a hen or a cock (or a junglefowl) with its feet at `feet`: a plump body tipped
+/// tail up, rounded with a breast, a saddle and the fluff under the tail; wings folded at
+/// its sides or out as it flaps; the tail a fan held up, a cock's with sickle feathers
+/// arching over; a hackled neck, a small head with its beak, a single comb in points and
+/// wattles under the beak; and two legs, feathered at the thigh, with three toes forward
+/// and one back. Pecking, it crouches and tips over until the beak is at the ground;
+/// stepping, each foot is lifted clear and set down again; scratching, one foot rakes
+/// back at a time.
+fn draw_fowl(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &mut Vec<ParticleInstance>) {
+    let frame = Frame::new(feet, cam, facing, pose.pitch);
+    let (len, w, d) = (l.length, l.width, l.depth);
+    let male = l.role == Role::Male;
+    let crouch = l.leg * 0.25 * pose.graze;
+    let leg = l.leg - crouch;
+    let mut part = |joint: Vec3, pitch: f32, turn: f32, roll: f32, pieces: &[Piece]| frame.part(out, joint, pitch, turn, roll, pieces);
+    let tilt = -0.08 + pose.graze * 0.5;
+    let middle = Vec3::new(0.0, leg + d * 0.5, 0.0);
+    let saddle = if male { l.neck_colour } else { l.coat };
+    part(
+        middle,
+        tilt,
+        0.0,
+        0.0,
+        &[
+            ([-w * 0.5, -d * 0.42, -len * 0.42], [w, d * 0.84, len * 0.8], l.coat),
+            ([-w * 0.45, -d * 0.52, len * 0.02], [w * 0.9, d * 0.82, len * 0.46], l.breast),
+            ([-w * 0.38, d * 0.3, -len * 0.36], [w * 0.76, d * 0.24, len * 0.5], saddle),
+            ([-w * 0.4, -d * 0.58, -len * 0.46], [w * 0.8, d * 0.34, len * 0.42], shade(l.breast, 0.94)),
+        ],
+    );
+    // Folded at the sides, the tips crossing over the tail; out and up as it flaps.
+    for side in [1.0f32, -1.0] {
+        part(middle + Vec3::new(side * w * 0.48, d * 0.22, len * 0.08), tilt + 0.08, 0.0, side * (0.06 + pose.flap * 1.3), &[([-0.014, -d * 0.6, -len * 0.52], [0.028, d * 0.62, len * 0.72], l.wing)]);
+    }
+    // The tail, a fan held up and back from the rump; a cock's tall, with two sickle
+    // feathers arching back and over.
+    let root = middle + tip(Vec3::new(0.0, d * 0.22, -len * 0.4), tilt);
+    let t = l.tail;
+    let fan = |wide: f32, tall: f32, c: Rgb| -> Piece { ([-w * wide * 0.5, -0.01, -0.025], [w * wide, tall, 0.035], c) };
+    let sway = pose.tail * 0.12;
+    if male {
+        part(root, -0.35, sway, 0.0, &[fan(0.5, t * 0.75, l.tail_colour)]);
+        for (k, (lean, long)) in [(-0.55f32, 1.0f32), (-0.95, 0.85)].into_iter().enumerate() {
+            let side = if k == 0 { 0.012 } else { -0.012 };
+            let sheen = shade(l.tail_colour, 1.25 - 0.15 * k as f32);
+            let joint = root + Vec3::new(side, 0.0, 0.0);
+            part(joint, lean, sway, 0.0, &[([-0.012, 0.0, -0.015], [0.024, t * 0.7 * long, 0.03], sheen)]);
+            let top = joint + spin(tip(Vec3::new(0.0, t * 0.7 * long, 0.0), lean), sway);
+            part(top, lean - 1.5, sway, 0.0, &[([-0.012, 0.0, -0.015], [0.024, t * 0.55 * long, 0.03], sheen)]);
+        }
+    } else {
+        part(root, -0.4, sway, 0.0, &[fan(0.62, t * 0.95, l.tail_colour), fan(0.36, t * 1.15, shade(l.tail_colour, 0.88))]);
+    }
+    // The neck up from the front of the body, its hackles a cape over the shoulders,
+    // and the head on it; pecking, the neck tips over to bring the beak to the ground.
+    let neck_root = middle + tip(Vec3::new(0.0, d * 0.24, len * 0.34), tilt);
+    let (nw, n) = (l.neck_width, l.neck);
+    let lean = 0.15;
+    let [hw, hh, hl] = l.head;
+    let tip_of_bill = |bend: f32| {
+        let head = bend * 0.55 - lean * 0.3;
+        neck_root.y + n * bend.cos() + tip(Vec3::new(0.0, hh * 0.25, hl * 0.95), head).y
+    };
+    let (mut lo, mut hi) = (lean, 2.6f32);
+    if pose.graze > 0.0 && tip_of_bill(hi) < 0.015 {
+        for _ in 0..12 {
+            let mid = (lo + hi) * 0.5;
+            if tip_of_bill(mid) > 0.015 { lo = mid } else { hi = mid }
+        }
+    }
+    let bend = lean * (1.0 - pose.alert) - 0.12 * pose.alert + (hi - lean) * pose.graze;
+    let cape = if male { 0.95 } else { 0.7 };
+    part(
+        neck_root,
+        bend,
+        pose.look * 0.4,
+        0.0,
+        &[([-nw * 0.5, -nw * 0.3, -nw * 0.5], [nw, n + nw * 0.3, nw], l.neck_colour), ([-nw * 0.68, -nw * 0.45, -nw * 0.75], [nw * 1.36, n * cape, nw * 1.2], l.neck_colour)],
+    );
+    let crown = neck_root + spin(tip(Vec3::new(0.0, n, 0.0), bend), pose.look * 0.4);
+    let mut head: Vec<Piece> = vec![
+        ([-hw * 0.5, 0.0, -hl * 0.4], [hw, hh, hl], l.face),
+        ([-hw * 0.17, hh * 0.32, hl * 0.58], [hw * 0.34, hh * 0.26, hl * 0.36], l.bill),
+        ([-hw * 0.13, hh * 0.18, hl * 0.62], [hw * 0.26, hh * 0.16, hl * 0.26], shade(l.bill, 0.85)),
+        ([-hw * 0.5 - 0.005, hh * 0.55, hl * 0.22], [0.01, 0.016, 0.016], EYE),
+        ([hw * 0.5 - 0.005, hh * 0.55, hl * 0.22], [0.01, 0.016, 0.016], EYE),
+    ];
+    if let Some(comb) = l.comb {
+        // A single comb: a blade along the crown with points standing up from it, and
+        // the wattles hanging under the beak, both far bigger on a cock.
+        let (tall, hang) = if male { (0.05, 0.04) } else { (0.022, 0.018) };
+        let (tall, hang) = (tall * l.size, hang * l.size);
+        head.extend([
+            ([-0.008, hh * 0.9, -hl * 0.25], [0.016, tall * 0.45, hl * 0.85], comb),
+            ([-0.008, hh * 0.9, hl * 0.18], [0.016, tall, hl * 0.16], comb),
+            ([-0.008, hh * 0.9, -hl * 0.12], [0.016, tall * 0.85, hl * 0.16], comb),
+            ([-hw * 0.24, -hang + hh * 0.15, hl * 0.4], [hw * 0.2, hang, hl * 0.2], comb),
+            ([hw * 0.04, -hang + hh * 0.15, hl * 0.4], [hw * 0.2, hang, hl * 0.2], comb),
+        ]);
+    }
+    part(crown, bend * 0.55 - lean * 0.3, pose.look, 0.0, &head);
+    // Two legs, stepping in turn: the foot coming forward is lifted clear, the one on
+    // the ground stays put; scratching, one rakes back.
+    let lw = (w * 0.11).max(0.018);
+    let foot = lw * 2.6;
+    for (k, side) in [1.0f32, -1.0].into_iter().enumerate() {
+        let hip = Vec3::new(side * w * 0.22, leg + 0.01, len * 0.04 + crouch * 0.4);
+        let (s, c) = (pose.stride + std::f32::consts::PI * k as f32).sin_cos();
+        let rake = if (pose.scratch > 0.0) == (k == 0) { pose.scratch.abs() } else { 0.0 };
+        let swing = s * 0.5 * pose.reach + rake * 0.75;
+        let lift = (leg * 0.3 * pose.reach * c.max(0.0)).max(leg * 0.2 * rake);
+        let thigh = shade(l.breast, 0.92);
+        part(
+            hip,
+            swing,
+            0.0,
+            0.0,
+            &[
+                ([-lw * 1.15, -leg * 0.3, -lw * 1.3], [lw * 2.3, leg * 0.42, lw * 2.6], thigh),
+                ([-lw * 0.5, -leg - 0.01 + lift, -lw * 0.5], [lw, leg * 0.8, lw], l.socks),
+                ([-foot * 0.5, -leg + lift, -lw * 0.3], [foot, lw * 0.45, foot * 1.15], l.socks),
+                ([-lw * 0.3, -leg + lift, -foot * 0.5], [lw * 0.6, lw * 0.45, foot * 0.5], l.socks),
+            ],
+        );
+    }
+}
+
 /// Draws an animal near, in all its parts.
 pub fn draw(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &mut Vec<ParticleInstance>) {
-    if l.shape.bird() {
+    if l.shape == Shape::Fowl {
+        draw_fowl(l, feet, facing, pose, cam, out);
+    } else if l.shape.bird() {
         draw_bird(l, feet, facing, pose, cam, out);
     } else {
         draw_beast(l, feet, facing, pose, cam, out);

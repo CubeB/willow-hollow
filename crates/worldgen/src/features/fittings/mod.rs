@@ -372,7 +372,7 @@ impl Fitting {
             Shaduf => (10, 9, 3),
             OasisWell => (5, 2, 5),
             MarketStall => (6, 6, 3),
-            ChickenCoop => (8, 5, 6),
+            ChickenCoop => (10, 5, 6),
             Skep => (2, 4, 2),
             LogHive => (3, 3, 3),
             BoxHive => (2, 4, 3),

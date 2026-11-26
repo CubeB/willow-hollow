@@ -186,6 +186,10 @@ pub struct Beast {
     dice: u32,
     /// Its own pace, as a share of its kind's.
     pace: f32,
+    /// How far its feet went this moment without it going anywhere, metres a second:
+    /// turning on the spot, or stepping aside from another, so that it steps rather
+    /// than slides.
+    step: f32,
 }
 
 impl Beast {
@@ -202,6 +206,7 @@ impl Beast {
             clock: 0.0,
             dice: seed | 1,
             pace: 0.0,
+            step: 0.0,
         };
         b.pace = b.range(0.85, 1.15);
         b.clock = b.range(0.0, 60.0);
@@ -720,7 +725,13 @@ impl Herd {
                 let d = mine.distance(o);
                 if j != k && d < room && d > 1e-6 {
                     let push = (mine - o) / d * (room - d) * (2.0 * dt as f64).min(0.5);
-                    self.nudge(&mut b, push, ground);
+                    if self.nudge(&mut b, push, ground) {
+                        // Stepped aside, not slid.
+                        let moved = (push.length() / v64(1.0)) as f32;
+                        b.step += moved / dt.max(1e-3);
+                        let tau = std::f32::consts::TAU;
+                        b.pose.stride = (b.pose.stride + moved / stride_length(&b.look, b.speed.max(h.walk), h) * tau).rem_euclid(tau);
+                    }
                 }
             }
             self.pose(&mut b, dt, ground, near.map(|n| n.0));
@@ -818,10 +829,12 @@ impl Herd {
     fn spot_for(&mut self, b: &mut Beast, ground: &Ground, player: Option<DVec3>) -> DVec2 {
         let spread = v64(self.habits.spread) * self.tight;
         let shy = v64(self.habits.flight * 1.5).max(v64(3.0));
+        // A hen among the flock goes a few steps at a time, from where she is.
+        let (about, spread) = if b.look.shape == Shape::Fowl && b.flat().distance(self.focus) < spread { (b.flat(), spread.min(v64(1.4))) } else { (self.focus, spread) };
         let mut best = None;
         for _ in 0..8 {
             let (a, r) = (b.unit() as f64 * std::f64::consts::TAU, b.unit().sqrt() as f64 * spread);
-            let p = self.fold.keep(self.focus + DVec2::new(a.cos(), a.sin()) * r, v64(b.look.width));
+            let p = self.fold.keep(about + DVec2::new(a.cos(), a.sin()) * r, v64(b.look.width));
             let Some(c) = ground.at(p) else { continue };
             // Never toward the player: nowhere it would have to pass near them.
             let near_player = player.is_some_and(|q| {
@@ -859,13 +872,16 @@ impl Herd {
             Act::Walk => match b.goal {
                 Some(g) if g.distance(mine) > v64(0.2) => {
                     let d = self.by_gate(mine, g) - mine;
-                    (d.y.atan2(d.x) as f32, h.walk * b.pace)
+                    // A hen goes in little runs: a dash of a few steps, then walking.
+                    let dash = if b.look.shape == Shape::Fowl && (b.clock * 0.9 + b.pace * 11.0).sin() > 0.55 { 2.6 } else { 1.0 };
+                    (d.y.atan2(d.x) as f32, h.walk * b.pace * dash)
                 }
                 _ => (b.facing, 0.0),
             },
             _ => (b.facing, 0.0),
         };
         let pace = want * b.pace.min(1.05);
+        let facing_was = b.facing;
         // Speed up and slow down over a moment, not at once.
         let ease = 1.0 - (-dt * 3.0).exp();
         b.speed += (pace - b.speed) * ease;
@@ -901,8 +917,11 @@ impl Herd {
                 b.goal = None;
             }
         }
-        // The stride goes round with the ground covered.
-        let gone = b.speed * along * dt;
+        // The stride goes round with the ground covered, and with turning on the spot:
+        // the feet step round, a little way for each turn.
+        let turned = (b.facing - facing_was).abs() * b.look.width * 0.8;
+        b.step = turned / dt.max(1e-3);
+        let gone = b.speed * along * dt + turned;
         let stride = stride_length(&b.look, b.speed, h);
         b.pose.stride = (b.pose.stride + gone / stride * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
     }
@@ -921,12 +940,14 @@ impl Herd {
         ground.at(to + ahead).is_some_and(|nose| self.passes(&b.look, there, nose))
     }
 
-    /// Pushes a beast aside by `push`, if the ground lets it go there.
-    fn nudge(&self, b: &mut Beast, push: DVec2, ground: &Ground) {
-        if self.can_move(b, push, ground) {
+    /// Pushes a beast aside by `push`, if the ground lets it go there; whether it did.
+    fn nudge(&self, b: &mut Beast, push: DVec2, ground: &Ground) -> bool {
+        let ok = self.can_move(b, push, ground);
+        if ok {
             b.pos.x += push.x;
             b.pos.z += push.y;
         }
+        ok
     }
 
     /// How a beast holds itself this moment: its head, ears and tail, its gait and its
@@ -941,8 +962,27 @@ impl Herd {
             Act::Flee => (0.0, 0.6),
             _ => (0.0, 0.0),
         };
-        // A bird pecks: the head goes down and up again, not down and stays.
-        let graze = if b.look.shape.bird() && graze > 0.5 { (b.clock * 2.3 + b.pace * 9.0).sin().max(0.0) } else { graze };
+        // A bird pecks: the head goes down and up again, not down and stays. A hen at the
+        // ground goes round her own little round: a scratch or two, a foot raking back
+        // at a time, a few quick pecks at what she turned up, and a look about.
+        let fowl = b.look.shape == Shape::Fowl;
+        let round = (b.clock / (3.4 * b.pace) + b.pace * 7.0).fract();
+        b.pose.scratch = 0.0;
+        let graze = if fowl && graze > 0.5 {
+            if round < 0.28 {
+                let k = round / 0.28 * 4.0;
+                b.pose.scratch = (k.fract() * std::f32::consts::PI).sin() * if (k as i32) % 2 == 0 { 1.0 } else { -1.0 };
+                0.2
+            } else if round < 0.86 {
+                ((b.clock * 2.7 * std::f32::consts::TAU).sin().max(0.0)).sqrt()
+            } else {
+                0.0
+            }
+        } else if b.look.shape.bird() && graze > 0.5 {
+            (b.clock * 2.3 + b.pace * 9.0).sin().max(0.0)
+        } else {
+            graze
+        };
         b.pose.graze += (graze - b.pose.graze) * ease(if b.look.shape.bird() { 14.0 } else { 2.5 });
         b.pose.alert += (alert - b.pose.alert) * ease(4.0);
         // The head turned: toward whoever it is watching, or looking about.
@@ -971,8 +1011,19 @@ impl Herd {
             (Gait::Run, 1.0)
         };
         b.pose.gait = gait;
-        b.pose.reach = if speed < 0.05 { 0.0 } else { reach };
-        b.pose.flap = if b.look.shape.bird() && speed > h.walk * 2.0 { 0.6 + 0.4 * (b.clock * 20.0).sin().abs() } else { 0.0 };
+        // Stepping on the spot as it turns or is jostled, as much as walking.
+        let reach = reach.max((b.step / h.walk.max(0.1)).min(1.0));
+        b.pose.reach = if speed + b.step < 0.05 { 0.0 } else { reach };
+        // Wings out as a bird runs; and a hen standing about now and then gives hers a
+        // flap and a shake.
+        let shake = (b.clock * 0.045 + b.pace * 5.0).fract();
+        b.pose.flap = if b.look.shape.bird() && speed > h.walk * 2.0 {
+            0.6 + 0.4 * (b.clock * 20.0).sin().abs()
+        } else if fowl && b.act != Act::Walk && shake < 0.03 {
+            (shake / 0.03 * std::f32::consts::PI).sin() * (0.7 + 0.3 * (b.clock * 24.0).sin().abs())
+        } else {
+            0.0
+        };
         // Down to the ground under it, or up onto the water, and tipped along the slope.
         let mine = b.flat();
         if let Some(c) = ground.at(mine) {
@@ -1348,6 +1399,34 @@ mod tests {
                 assert!(drove.fold.inside(b.flat()), "{}: one not folded in the evening, at {:?}", kind.word(), b.pos);
             }
         }
+    }
+
+    #[test]
+    fn hens_scratch_and_peck_and_step_rather_than_slide() {
+        let g = ground(200, |_, _| None);
+        let pen = Pen::rect(DVec2::ZERO, DVec2::new(v64(1.4), v64(1.4)), 0.0, None);
+        let mut herd = Herd::kept(Kind::Chicken, 5, pen.clone(), 10.0, 5, String::new());
+        herd.stand_up(&g);
+        let mut was: Vec<(DVec3, f32, f32)> = herd.beasts.iter().map(|b| (b.pos, b.pose.stride, b.pose.graze)).collect();
+        let (mut scratched, mut pecks, mut slid) = (0, 0, Vec::new());
+        run(&mut herd, &g, None, 120.0, |h| {
+            for (b, w) in h.beasts.iter().zip(was.iter_mut()) {
+                let moved = DVec2::new(b.pos.x - w.0.x, b.pos.z - w.0.z).length() / v64(1.0);
+                if moved > 0.004 && b.pose.stride == w.1 {
+                    slid.push(moved);
+                }
+                if b.pose.scratch.abs() > 0.5 {
+                    scratched += 1;
+                }
+                if b.pose.graze > 0.6 && w.2 <= 0.6 {
+                    pecks += 1;
+                }
+                assert!(pen.inside(b.flat()), "a hen got out of her run at {:?}", b.pos);
+                *w = (b.pos, b.pose.stride, b.pose.graze);
+            }
+        });
+        assert!(slid.is_empty(), "hens slid {} times, as far as {:?} m", slid.len(), slid.iter().fold(0.0f64, |a, &b| a.max(b)));
+        assert!(scratched > 30 && pecks > 20, "{scratched} moments scratching, {pecks} pecks");
     }
 
     #[test]

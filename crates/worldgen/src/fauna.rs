@@ -428,6 +428,12 @@ pub fn kept_about(c: &Continent, seed: u32, k: usize) -> Vec<Kept> {
         if (b - a).min_element() < 3.0 {
             continue;
         }
+        // Hens keep to their coop's fenced run, not the whole yard about it (#206).
+        let run = p.coop.filter(|_| kind == Kind::Chicken).and_then(|c| {
+            let &(_, at, turns) = layout.things.iter().find(|&&(f, at, _)| f == crate::features::fittings::Fitting::ChickenCoop && (at.x, at.z) == (c.x, c.z))?;
+            hen_run(at, turns)
+        });
+        let (a, b) = run.unwrap_or((a, b));
         let door = Vec2::new(p.door.x as f32 + 0.5, p.door.z as f32 + 0.5);
         out.push(Kept { key: key(n as u32), kind, count, middle: origin + (a + b) * 0.5, half: (b - a) * 0.5, gate_toward: origin + door });
     }

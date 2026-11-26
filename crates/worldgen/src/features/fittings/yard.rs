@@ -458,15 +458,17 @@ pub(super) fn chicken_coop(k: &mut Kit, rng: &mut Rng, p: &Palette, decayed: boo
             let lo = if i == 0 { 13 } else { 14 + i };
             k.b((lo, 4 - i, 4), (16 + i, 5 - i, 7), board);
         }
-        k.b((20, 0, 15), (23, 1, 18), mat::CLAY);
-        k.b((16, 0, 8), (24, 2, 10), board);
-        k.hook(Hook::Pen(IVec3::new(14, 0, 2), IVec3::new(30, 0, 22)));
+        k.b((30, 0, 16), (33, 1, 19), mat::CLAY);
+        k.b((18, 0, 9), (26, 2, 11), board);
+        // The hens have the run and the dry ground under their house, which stands on
+        // its posts a hand higher than they are (#206).
+        k.hook(Hook::Pen(IVec3::new(2, 0, 2), IVec3::new(38, 0, 22)));
     }
     // The run's fence: along the back from the coop to the far corner, down the far side,
     // across the front, and up the near side to the coop.
-    fence_x(k, rng, p, (13, 31), 0, 1, decayed);
-    fence_z(k, rng, p, 30, (1, 23), -1, decayed);
-    fence_x(k, rng, p, (1, 31), 23, -1, decayed);
+    fence_x(k, rng, p, (13, 39), 0, 1, decayed);
+    fence_z(k, rng, p, 38, (1, 23), -1, decayed);
+    fence_x(k, rng, p, (1, 39), 23, -1, decayed);
     fence_z(k, rng, p, 1, (11, 23), 1, decayed);
 }
 
