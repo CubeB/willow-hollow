@@ -1,12 +1,14 @@
 //! Ditches (#64): about an old settlement on marshy or wet ground, generations of digging
-//! have drained the land. Straight ditches holding water are cut on a grid of the
-//! place's own, square to one another, and the fields are the long plots between them: a
-//! fen's ditched fields, where the ditch is the field's edge and no hedge is needed. Where
-//! a lane crosses a ditch it goes over on a plank bridge.
+//! have drained the land. Straight ditches holding water are cut down the fall of the
+//! land, parallel, the way the water wants to go to the stream below, and the fields are
+//! the long strips between them, each strip cut across by a hedge or a wall into fields.
+//! Nothing is dug across the slope, where water would only stand, so no field is boxed in
+//! by water. Where a lane crosses a ditch it goes over on a plank bridge.
 //!
 //! A stretch of ditch runs between two crossings of the grid wherever the plot on either
 //! side of it is drained, so a ditch never stops in the middle of a field: at the edge of
-//! the drained land it runs on to the next crossing and ends there. Its water stands a
+//! the drained land it runs on to the next crossing and ends there. Only flat marsh or
+//! wetland is drained, and only where it runs on for two fields or more down the fall. Its water stands a
 //! voxel below the lie of the land, two voxels deep, and steps down by a voxel now and
 //! then as the land falls. The spoil was thrown up beside it: the ground along a ditch is
 //! never so low that its water could spill, so the ditch stands between low banks where
@@ -34,7 +36,7 @@ use crate::{
     noise::{hash2, hash3, unit},
     scale::m,
     settlements::{Age, Region},
-    surface::{Column, Cover, MIN_RIVER_Q},
+    surface::{Column, Cover},
 };
 
 /// How far apart the ditches are, each way, in voxels: the long side of a field and its
@@ -66,11 +68,24 @@ pub fn drains(farm: &Farm) -> bool {
         }
 }
 
-/// The two ways `farm`'s ditches run, as unit vectors: the first along the long side of
-/// its fields.
+/// The two ways `farm`'s grid runs, as unit vectors: the first down the fall of its land,
+/// which its ditches follow, and the second across it.
 fn frame(farm: &Farm) -> (Vec2, Vec2) {
-    let u = Vec2::from_angle(unit(hash2(farm.seed, 0xd17c, 3)) * std::f32::consts::FRAC_PI_2);
+    let u = farm.fall.unwrap_or_else(|| Vec2::from_angle(unit(hash2(farm.seed, 0xd17c, 3)) * std::f32::consts::FRAC_PI_2));
     (u, vec2(-u.y, u.x))
+}
+
+/// Which way the land about `farm` falls, on the whole, as a unit vector downhill: from
+/// the ground in a ring a little way out from its houses, the steeper the more it counts;
+/// None where it lies too flat to say.
+pub(super) fn fall_about(c: &Continent, at: Vec2, radius: f32) -> Option<Vec2> {
+    let mut sum = Vec2::ZERO;
+    for k in 0..12 {
+        let p = at + Vec2::from_angle(k as f32 / 12.0 * std::f32::consts::TAU) * (radius + m(30.0));
+        let (down, slope) = super::fields::fall(c, p);
+        sum += down * slope;
+    }
+    (sum.length() > 0.004).then(|| sum.normalize())
 }
 
 /// Continent-local `p` on `farm`'s grid of ditches, in voxels along each way.
@@ -86,9 +101,19 @@ fn point(farm: &Farm, s: f32, t: f32) -> Vec2 {
     farm.at + u * (s * SPACE.0) + v * (t * SPACE.1)
 }
 
-/// Whether plot `(a, b)` of the grid of the settlement `owner` is drained: well inside
-/// the land it works and off the houses, flat, and marshy or the wet floor of a valley.
+/// Whether plot `(a, b)` of the grid of the settlement `owner` is drained: it is wet
+/// enough to want it (see [`wet`]), and so is the plot above or below it down the fall,
+/// so that a drain runs on at least two fields' length toward the low ground and never
+/// lies about a single field.
 fn drained(c: &Continent, owner: usize, a: i32, b: i32) -> bool {
+    wet(c, owner, a, b) && (wet(c, owner, a - 1, b) || wet(c, owner, a + 1, b))
+}
+
+/// Whether plot `(a, b)` of the grid of the settlement `owner` would be drained: well
+/// inside the land it works and off the houses, flat, and marsh or in a wetland. Dry
+/// ground is never ditched, nor the floor of an ordinary valley, where water cut into
+/// straight strips only looks out of place: its fields are hedged as any others.
+fn wet(c: &Continent, owner: usize, a: i32, b: i32) -> bool {
     let land = &c.land;
     let farm = &land.farms[owner];
     let span = MACRO_SIZE as f32;
@@ -109,9 +134,7 @@ fn drained(c: &Continent, owner: usize, a: i32, b: i32) -> bool {
     if g.water || g.slope > FLAT {
         return false;
     }
-    let marsh = matches!(g.biome, Biome::Marsh | Biome::Bog | Biome::Mangrove) || farm.region == Region::Wetland;
-    let floor = g.river >= MIN_RIVER_Q && g.slope < 0.03;
-    (marsh || floor) && unit(hash2(farm.seed ^ 0xd17c, a, b)) < 0.85
+    (matches!(g.biome, Biome::Marsh | Biome::Bog | Biome::Mangrove) || farm.region == Region::Wetland) && unit(hash2(farm.seed ^ 0xd17c, a, b)) < 0.8
 }
 
 /// The field between the ditches that continent-local `p` lies in, of the settlement
@@ -163,30 +186,22 @@ pub(super) fn fields_of(c: &Continent, owner: usize) -> Vec<(u32, Vec2, super::C
 fn nearest(c: &Continent, owner: usize, p: Vec2) -> Option<f32> {
     let farm = &c.land.farms[owner];
     let w = local(farm, p);
-    let (au, bv) = ((w.x / SPACE.0).round(), (w.y / SPACE.1).round());
-    let (du, dv) = ((w.x - au * SPACE.0).abs(), (w.y - bv * SPACE.1).abs());
-    if du >= BANK && dv >= BANK {
+    // Only the ditches down the fall of the land, along the lines of the grid at whole
+    // steps across it: across the fall, the fields are hedged.
+    let bv = (w.y / SPACE.1).round();
+    let dv = (w.y - bv * SPACE.1).abs();
+    if dv >= BANK {
         return None;
     }
     let mut best = f32::MAX;
-    // The stretches of the ditch along a line of the grid near enough, each between two
-    // crossings, and each there if the plot either side of it is drained.
-    let stretches = |at: f32, space: f32| ((at - BANK) / space).floor() as i32..=((at + BANK) / space).floor() as i32;
+    // The stretches of the ditch near enough, each between two crossings, and each there
+    // if the plot either side of it is drained.
+    let stretches = ((w.x - BANK) / SPACE.0).floor() as i32..=((w.x + BANK) / SPACE.0).floor() as i32;
     let beyond = |at: f32, k: i32, space: f32| (k as f32 * space - at).max(at - (k + 1) as f32 * space).max(0.0);
-    if du < BANK {
-        let a = au as i32;
-        for b in stretches(w.y, SPACE.1) {
-            if drained(c, owner, a - 1, b) || drained(c, owner, a, b) {
-                best = best.min(du.hypot(beyond(w.y, b, SPACE.1)));
-            }
-        }
-    }
-    if dv < BANK {
-        let b = bv as i32;
-        for a in stretches(w.x, SPACE.0) {
-            if drained(c, owner, a, b - 1) || drained(c, owner, a, b) {
-                best = best.min(dv.hypot(beyond(w.x, a, SPACE.0)));
-            }
+    let b = bv as i32;
+    for a in stretches {
+        if drained(c, owner, a, b - 1) || drained(c, owner, a, b) {
+            best = best.min(dv.hypot(beyond(w.x, a, SPACE.0)));
         }
     }
     (best < BANK).then_some(best)

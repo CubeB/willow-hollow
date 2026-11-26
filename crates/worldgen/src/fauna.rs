@@ -488,8 +488,11 @@ pub fn kept_about(c: &Continent, seed: u32, k: usize) -> Vec<Kept> {
         out.push(Kept { key: key(2000 + n as u32), kind: Kind::Cattle, count: 2 + (roll * 997.0) as usize % 2, middle: origin + at, half: close, gate_toward: origin + door });
     }
     let turn0 = unit(hash2(seed ^ 0x9a57, s.x, s.z)) * std::f32::consts::TAU;
+    // The rings looked along keep within the land the place works, which is sized to its
+    // farming households and can be only a few fields deep (#64).
+    let reach = c.land.farms.get(k).map_or(f32::MAX, |f| f.reach);
     'look: for ring in 0..4 {
-        let r = s.radius + m(25.0) + ring as f32 * m(30.0);
+        let r = s.radius + m(25.0).min(reach * 0.25) + ring as f32 * m(30.0).min(reach * 0.22);
         for d in 0..12 {
             if taken.len() >= want {
                 break 'look;

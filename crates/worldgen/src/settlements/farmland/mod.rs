@@ -153,10 +153,11 @@ mod tests {
         let c = w.continent(0, 0);
         let mut out = Vec::new();
         for (k, f) in c.land.farms.iter().enumerate() {
-            for a in 0..3 {
-                let p = f.at + Vec2::from_angle(k as f32 * 1.7 + a as f32 * 2.1) * (f.radius + f.reach * (0.2 + 0.25 * a as f32));
+            // Out in the ploughland, a few fields deep past the margin of grass.
+            for a in 0..8 {
+                let p = f.at + Vec2::from_angle(k as f32 * 1.7 + a as f32 * 2.1) * (f.radius + crate::scale::m(24.0) + f.reach * 0.04 * a as f32);
                 let (cx, cz) = (p.x as i32 / CHUNK, p.y as i32 / CHUNK);
-                if c.land.managed(p.x as i32, p.y as i32) > 0.3 {
+                if c.land.managed(p.x as i32, p.y as i32) >= super::influence::CROPS && !out.contains(&(cx, cz)) {
                     out.push((cx, cz));
                 }
             }
@@ -204,7 +205,8 @@ mod tests {
                     farmed += farmland as u32;
                     let crops = a.plants.iter().any(|p| p.lo[0].div_euclid(4) == x && p.lo[2].div_euclid(4) == z && (55..=61).contains(&p.season));
                     cropped += crops as u32;
-                    let off = col.cover == Cover::Trail || col.water_surface().is_some() || c.land.yard(x, z);
+                    // A paddy's water is a field's, with its rice standing in it.
+                    let off = col.cover == Cover::Trail || (col.water_surface().is_some() && !super::paddy::flooded(&col)) || c.land.yard(x, z);
                     if off {
                         assert!(!farmland && !crops, "fields at {x},{z} on {:?}, water {:?}, yard {}", col.cover, col.water, c.land.yard(x, z));
                     }

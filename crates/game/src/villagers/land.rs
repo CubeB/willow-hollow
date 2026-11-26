@@ -472,6 +472,8 @@ const ROW_STEP: f32 = worldgen::scale::m(1.6);
 /// kept.
 const ROW_LEAST: usize = 5;
 const ROWS_MOST: usize = 8;
+/// How far from where a field is come into its rows run, in voxels.
+const ROW_REACH: f32 = worldgen::scale::m(18.0);
 
 /// The rows of the field `plot` about `p` (continent-local) as its farmers work them
 /// (#64): lines of places to stop at along its crop rows, nearest `p` first, each running
@@ -499,7 +501,9 @@ pub fn rows(country: &mut Country, c: &Continent, seed: u32, plot: &farmland::Pl
             let mut last = mid;
             for s in 1..20 {
                 let q = mid + along * (dir * s as f32 * ROW_STEP);
-                if !ours(q) || !country.open(q) || !country.straight(cell(last), cell(q), SOWN) {
+                // Within a short walk of where the field is come into, so the hand at work
+                // is still about the field's place.
+                if !ours(q) || !country.open(q) || q.distance(p) > ROW_REACH || !country.straight(cell(last), cell(q), SOWN) {
                     break;
                 }
                 ends[side].push(q);

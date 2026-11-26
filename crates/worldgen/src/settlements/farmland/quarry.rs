@@ -256,6 +256,9 @@ fn choose(c: &Continent, seed: u32, k: usize) -> Option<Chosen> {
     let reach = ((((long + s) * (long + s) + (wide + s) * (wide + s)) as f32).sqrt()).ceil() as i32 + 1;
     let room = (reach + YARD.0) as f32;
     let turn0 = unit(hash2(farm.seed ^ 0x9a44, k as i32, 1)) * std::f32::consts::TAU;
+    // How far out to look: over the land it works, and as far again past a small place's,
+    // since a mason walks further for good stone than a farmer does to a field.
+    let out = farm.reach.max(m(300.0));
     let mut best: Option<(f32, Pit, Vec<TrailPoint>)> = None;
     let mut tried = 0;
     for i in 0..LOOKS {
@@ -264,7 +267,7 @@ fn choose(c: &Continent, seed: u32, k: usize) -> Option<Chosen> {
         }
         let u = unit(hash2(farm.seed ^ 0x9a45, i as i32, 2));
         let angle = turn0 + i as f32 * 2.399_963;
-        let p = farm.at + Vec2::from_angle(angle) * (farm.radius + farm.reach * (OUT.0 + (OUT.1 - OUT.0) * u));
+        let p = farm.at + Vec2::from_angle(angle) * (farm.radius + out * (OUT.0 + (OUT.1 - OUT.0) * u));
         let (lx, lz) = (p.x.floor() as i32, p.y.floor() as i32);
         if land.owner(lx, lz).is_some_and(|o| o != k) || land.managed(lx, lz) >= CROPS || land.yard(lx, lz) {
             continue;

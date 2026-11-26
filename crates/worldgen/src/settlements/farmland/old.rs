@@ -122,6 +122,7 @@ pub(super) fn gather(c: &Continent, seed: u32, land: &Land) -> Vec<Old> {
             stone: pal.stone,
             stone_dark: pal.stone_dark,
             wood: crate::features::timber(g.biome).unwrap_or(mat::WOOD_DEAD),
+            fall: None,
         };
         out.push(Old { at, reach: vec![m(16.0)], span: m(58.0), farm, owner: None });
     }

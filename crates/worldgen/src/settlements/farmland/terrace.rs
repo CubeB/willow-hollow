@@ -24,7 +24,7 @@ use voxel::Voxel;
 
 use super::{
     fields::{Crop, Plot, worked},
-    influence::{Farm, Land, PASTURE},
+    influence::{EDGE, Farm, Land, PASTURE},
 };
 use crate::{
     biome::Biome,
@@ -84,13 +84,15 @@ pub(super) fn of(farm: &Farm, crop: Crop, managed: f32, slope: f32) -> Option<Ba
 /// is stepped into its field's terraces, and with what bank. `land` is the continent's.
 pub fn stepped(land: &Land, p: &Plot, lx: i32, lz: i32, col: &Column) -> Option<Bank> {
     let bank = p.terrace?;
-    if col.clear < CLEAR || !worked(col) {
+    if col.clear < CLEAR || col.river < m(2.4) || !worked(col) {
         return None;
     }
     // The column's own settlement must terrace too: where two places' land meets, the
     // field of one may reach over ground the other works.
     let owner = land.owner(lx, lz)?;
-    (terraces(&land.farms[owner]) && land.managed(lx, lz) >= PASTURE).then_some(bank)
+    // The field is terraced or not as a whole, by how much its middle is worked (see
+    // [`of`]), so its shelves never end partway across it in a step too high to climb.
+    terraces(&land.farms[owner]).then_some(bank)
 }
 
 /// The ground a terraced column is levelled to, from its own: the nearest step, with
@@ -105,12 +107,15 @@ pub fn level(ground: f32) -> f32 {
 /// world's. Out of the fields this is a comparison and a lookup or two; in the fields of
 /// a place that terraces, the column's field is worked out.
 pub fn step(c: &Continent, seed: u32, lx: i32, lz: i32, col: &Column) -> Option<f32> {
-    if col.clear < CLEAR || !matches!(col.cover, crate::surface::Cover::Land | crate::surface::Cover::Bank) {
+    // Nor down a river's bank, which falls to the water as it will.
+    if col.clear < CLEAR || col.river < m(2.4) || !matches!(col.cover, crate::surface::Cover::Land | crate::surface::Cover::Bank) {
         return None;
     }
     let land = &c.land;
     let owner = land.owner(lx, lz)?;
-    if !terraces(&land.farms[owner]) || land.managed(lx, lz) < PASTURE || !worked(col) {
+    // A terraced field's middle is worked at least [`PASTURE`], but its ground can reach
+    // out to wherever any field does.
+    if !terraces(&land.farms[owner]) || land.managed(lx, lz) < EDGE || !worked(col) {
         return None;
     }
     let p = super::plot(c, seed, lx, lz)?;
@@ -181,12 +186,18 @@ mod tests {
 
     /// Chunk columns among the fields of the test continent's places that terrace, where
     /// some field is stepped.
+    /// The first of the small test worlds with a few chunks of terraces: the land a
+    /// place works is small enough that not every world's lies on a hillside.
+    fn terraced_world() -> GameWorld {
+        (3..20).map(|seed| GameWorld::with_config(seed, SimConfig { size: 256 })).find(|w| terraced_chunks(w).len() >= 6).expect("no small world among the first seeds terraces its fields")
+    }
+
     fn terraced_chunks(w: &GameWorld) -> Vec<(i32, i32)> {
         let c = w.continent(0, 0);
         let mut out = Vec::new();
         for f in c.land.farms.iter().filter(|f| terraces(f)) {
-            for a in 0..24 {
-                let p = f.at + Vec2::from_angle(a as f32 * 0.9) * (f.radius + f.reach * (0.1 + 0.03 * a as f32));
+            for a in 0..96 {
+                let p = f.at + Vec2::from_angle(a as f32 * 0.9) * (f.radius + f.reach * (0.05 + 0.008 * a as f32));
                 let (x, z) = (p.x as i32, p.y as i32);
                 if super::super::plot(&c, w.seed(), x, z).is_some_and(|p| p.terrace.is_some()) {
                     out.push((x.div_euclid(CHUNK), z.div_euclid(CHUNK)));
@@ -203,7 +214,7 @@ mod tests {
     /// every trail, lane and building's ground, and the ground beside them, as it was.
     #[test]
     fn terraces_step_the_fields_and_leave_the_ways_alone() {
-        let w = GameWorld::with_config(3, SimConfig { size: 256 });
+        let w = terraced_world();
         let c = w.continent(0, 0);
         let chunks = terraced_chunks(&w);
         let (mut stepped, mut shelves) = (0, 0);
@@ -247,7 +258,7 @@ mod tests {
     /// The chunks either side of a border agree on the terraces' shelves and banks.
     #[test]
     fn terraces_agree_across_chunks() {
-        let w = GameWorld::with_config(3, SimConfig { size: 256 });
+        let w = terraced_world();
         for (cx, cz) in terraced_chunks(&w).into_iter().take(10) {
             let a = w.generate_column(cx, cz);
             let b = w.generate_column(cx, cz + 1);

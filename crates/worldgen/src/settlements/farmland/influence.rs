@@ -112,19 +112,16 @@ pub struct Farm {
     pub stone_dark: Voxel,
     /// The timber of the trees round about, for posts and rails.
     pub wood: Voxel,
+    /// Which way its land falls on the whole, downhill, if it does: the way its drains
+    /// run (see [`super::ditch`]).
+    pub fall: Option<Vec2>,
 }
 
 impl Farm {
     fn of(c: &Continent, seed: u32, s: &Settlement) -> Farm {
         let at = s.at();
         let ground = sample(c, at);
-        let people = s.people as f32;
-        let age = match s.age {
-            Age::Young => 0.72,
-            Age::Established => 1.0,
-            Age::Ancient => 1.2,
-        };
-        let reach = (m(120.0) + m(20.0) * people.sqrt()) * age * (0.85 + 0.3 * s.prosperity);
+        let reach = reach_of(s);
         let (wx, wz) = (c.desc.mx * MACRO_SIZE + s.x, c.desc.mz * MACRO_SIZE + s.z);
         let pal = Palette::at(seed, ground.biome, wx, s.y - 1, wz);
         Farm {
@@ -142,6 +139,7 @@ impl Farm {
             stone: pal.stone,
             stone_dark: pal.stone_dark,
             wood: crate::features::timber(ground.biome).unwrap_or(crate::materials::WOOD_DEAD),
+            fall: super::ditch::fall_about(c, at, s.radius),
         }
     }
 
@@ -149,6 +147,47 @@ impl Farm {
     pub fn holds(&self, p: Vec2) -> bool {
         self.at.distance_squared(p) < self.radius * self.radius
     }
+}
+
+/// About how many people live in a household.
+const HOUSEHOLD: f32 = 4.0;
+/// The land each farming household works, in square voxels: five fields of an
+/// established village (see `fields::LATTICE`), some 3,200 m2, about half of it
+/// ploughed and planted and the rest in pasture and hay. Five fields to a household is
+/// a few about each house, as a smallholding of the old open country had, and not a sea
+/// of them; past it the land is rough grazing and then wild.
+pub const WORKED: f32 = 5.0 * 64.0 * 64.0;
+
+/// How many of `s`'s households farm: nearly all of a hamlet's, fewer the bigger and the
+/// more given to trade a place is, and fewer again where the water feeds them.
+pub fn farming_households(s: &Settlement) -> f32 {
+    let share = match s.kind {
+        Kind::Hamlet => 0.8,
+        Kind::Village => 0.7,
+        Kind::LargeVillage => 0.55,
+        Kind::Town => 0.4,
+        Kind::GreatTown => 0.3,
+    };
+    let fishing = s.livelihoods.iter().any(|l| matches!(l, crate::settlements::Livelihood::Fisher | crate::settlements::Livelihood::Port));
+    (s.people as f32 / HOUSEHOLD).max(1.0) * share * if fishing { 0.75 } else { 1.0 }
+}
+
+/// How far beyond its radius `s`'s land reaches over easy ground, in voxels: sized so that
+/// the ring it works (out to [`PASTURE`], 0.55 of the reach) holds [`WORKED`] for each of
+/// its farming households. An old place has cleared a little more, a young one less, and
+/// a thriving one works more.
+fn reach_of(s: &Settlement) -> f32 {
+    let age = match s.age {
+        Age::Young => 0.8,
+        Age::Established => 1.0,
+        Age::Ancient => 1.15,
+    };
+    let area = farming_households(s) * WORKED * age * (0.85 + 0.3 * s.prosperity);
+    let worked = (s.radius * s.radius + area / std::f32::consts::PI).sqrt() - s.radius;
+    // A hamlet's land is still a few fields deep, never a fringe one field across, with
+    // room in it for a barn out among the fields; so a hamlet's household works more
+    // than its share.
+    (worked / (1.0 - PASTURE)).max(m(48.0))
 }
 
 /// One tile of the field: how managed each cell is (0 to 255), and whose land it is.
@@ -526,6 +565,49 @@ mod tests {
         let (x, z) = lonely.expect("somewhere far from every settlement");
         assert_eq!(land.managed(x, z), 0.0);
         assert!(land.wild_square(x - 512, z - 512, 1024));
+    }
+
+    /// The owner's "a disproportionate amount of fields to the number of houses": the land
+    /// a settlement works is in keeping with how many of its households farm, a few
+    /// fields' worth each, and some of it is ploughed.
+    #[test]
+    fn the_land_worked_is_sized_to_the_households_that_farm_it() {
+        let w = GameWorld::with_config(3, SimConfig { size: 256 });
+        let c = w.continent(0, 0);
+        let land = &c.land;
+        let mut ratios = Vec::new();
+        for (k, f) in land.farms.iter().enumerate() {
+            let s = &c.trails.settlements[k];
+            let n = ((f.radius + f.reach * 1.3) / CELL as f32).ceil() as i32;
+            let (ci, cj) = ((f.at.x / CELL as f32) as i32, (f.at.y / CELL as f32) as i32);
+            let (mut crops, mut worked) = (0.0, 0.0);
+            for j in cj - n..=cj + n {
+                for i in ci - n..=ci + n {
+                    let (x, z) = (i * CELL + CELL / 2, j * CELL + CELL / 2);
+                    if land.owner(x, z) != Some(k) || land.yard(x, z) {
+                        continue;
+                    }
+                    let v = land.managed(x, z);
+                    crops += (v >= CROPS) as u32 as f32 * (CELL * CELL) as f32;
+                    worked += (v >= PASTURE) as u32 as f32 * (CELL * CELL) as f32;
+                }
+            }
+            let farming = farming_households(s);
+            println!("{:?} {} people, {farming:.1} farming households: {:.1} fields' worth ploughed and {:.1} worked each, reach {:.0} m", s.kind, s.people, crops / farming / (64.0 * 64.0), worked / farming / (64.0 * 64.0), f.reach / m(1.0));
+            ratios.push((crops / farming / WORKED, worked / farming / WORKED));
+        }
+        assert!(ratios.len() >= 4);
+        let by = |f: fn(&(f32, f32)) -> f32| {
+            let mut v: Vec<f32> = ratios.iter().map(f).collect();
+            v.sort_by(f32::total_cmp);
+            v[v.len() / 2]
+        };
+        let (crops, worked) = (by(|r| r.0), by(|r| r.1));
+        // Poor and steep ground is worked less than its share, the ragged edge of the land
+        // and the grass next the houses more, and a hamlet more again (its land is never
+        // less than a few fields deep), so the middle of them is within a few times it.
+        assert!((0.4..3.0).contains(&worked), "the middle settlement works {worked:.2} times its households' share");
+        assert!(crops > 0.1, "the middle settlement ploughs only {crops:.2} of its households' share");
     }
 
     #[test]

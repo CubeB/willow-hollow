@@ -92,7 +92,8 @@ pub fn plant(c: &Continent, seed: u32) -> Vec<Planted> {
                 }
                 let p = p0 - across * (side * (r0 - BANK));
                 let here = col(p);
-                if !stands(c, &sampler, &here, p) {
+                // In the land of the place that keeps the willows, not over its edge.
+                if !stands(c, &sampler, &here, p) || land.owner(p.x.floor() as i32, p.y.floor() as i32) != Some(owner) {
                     continue;
                 }
                 let at = (p.x.floor() as i32, p.y.floor() as i32);

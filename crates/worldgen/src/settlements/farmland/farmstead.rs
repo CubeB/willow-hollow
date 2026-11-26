@@ -300,7 +300,8 @@ pub(super) fn site(c: &Continent, seed: u32, (lo, hi): (IVec2, IVec2)) -> Option
             high = high.max(col.ground);
         }
     }
-    if high - low > RISE || n == 0.0 {
+    // Nor on ground barely above the sea, which its levelling cannot dig into.
+    if high - low > RISE || n == 0.0 || sum / n < 2.0 {
         return None;
     }
     Some((sum / n).floor() as i32)

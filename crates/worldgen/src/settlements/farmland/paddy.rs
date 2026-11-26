@@ -51,9 +51,14 @@ const DYKE: f32 = 1.7;
 /// How far the paddies keep from a way or a building's ground, as a terrace does, and
 /// from the edge of a river's channel, past the banks it shapes.
 const CLEAR: f32 = super::terrace::CLEAR;
-const RIVER: f32 = m(21.0);
+/// Short of how far the surface looks for a river, past which a column's distance from
+/// one is unknown, so that a paddy's bund is raised before it.
+const RIVER: f32 = m(18.0);
 /// How wide the bund round what the paddies keep off is, in voxels.
 const RING: f32 = 2.0;
+/// How little a place may work its land where it still levels paddies (see
+/// [`super::influence::Land::managed`]).
+const OUTER: f32 = PASTURE - 0.15;
 
 /// Whether `farm` is in country that grows rice in paddies: warm and wet, the lowlands,
 /// the marshes and the rainforest.
@@ -81,7 +86,15 @@ pub(super) fn valley(c: &Continent, farm: &Farm, at: Vec2, biome: Biome, _wet: b
             !c.ocean[k] && (c.discharge[k] >= MIN_RIVER_Q || c.lake[k] != NO_LAKE)
         })
     });
-    water && fall(c, at).1 < FLAT
+    // Not on a lake's own shore, where the lake's water stands among the fields at its
+    // own level: the paddies are dug beside a stream, and fed from it.
+    let shore = (-1i32..=1).any(|dz| {
+        (-1i32..=1).any(|dx| {
+            let k = (cj + dz).clamp(0, max) as usize * c.size + (ci + dx).clamp(0, max) as usize;
+            c.lake[k] != NO_LAKE
+        })
+    });
+    water && !shore && fall(c, at).1 < FLAT
 }
 
 /// Whether column `col` holds a paddy's water (or a ditch's, which is the same to look
@@ -95,7 +108,8 @@ pub fn flooded(col: &Column) -> bool {
 /// a bund level with it. `seed` is the world's.
 pub(super) fn shape(c: &Continent, seed: u32, lx: i32, lz: i32, col: &Column) -> Option<Shape> {
     // Nothing is a paddy so far out in a place's land: the quick way out for most columns.
-    if col.cover != Cover::Land || !worked(col) || c.land.managed(lx, lz) < PASTURE - 0.15 {
+    let managed = c.land.managed(lx, lz);
+    if col.cover != Cover::Land || !worked(col) || managed < OUTER {
         return None;
     }
     let keep = (col.clear - CLEAR).min(col.river - RIVER);
@@ -108,7 +122,9 @@ pub(super) fn shape(c: &Continent, seed: u32, lx: i32, lz: i32, col: &Column) ->
     }
     let (k, kk, edge) = basin(&found);
     let level = level(c, seed, &found, k, kk);
-    Some(if edge < BUND || found.edge < DYKE || keep < RING {
+    // A field can run out past where paddies end, the land working less and less, and
+    // then the last of it before there is a bund, so its water is held there too.
+    Some(if edge < BUND || found.edge < DYKE || keep < RING || managed < OUTER + 0.05 {
         Shape { ground: level as f32 + 0.5, water: None }
     } else {
         Shape { ground: (level - 1) as f32 + 0.5, water: Some(level + 1) }

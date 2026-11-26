@@ -363,7 +363,9 @@ pub fn margin(c: &Continent, seed: u32, farm: &Farm, p: Vec2) -> f32 {
         Age::Established => 1.0,
         Age::Ancient => 0.8,
     };
-    (m(2.0) + m(20.0) * n) * age
+    // Never more than most of the ring the place ploughs, so a small place sized to its
+    // few households still has a field or two in crop.
+    ((m(2.0) + m(20.0) * n) * age).min(farm.reach * (1.0 - super::influence::CROPS) * 0.8)
 }
 
 /// How far a field's ground can reach toward the houses from the seeded point it is cut
@@ -506,7 +508,7 @@ pub(super) fn fields_of(c: &Continent, owner: usize) -> Vec<(u32, Vec2, Crop)> {
     let land = &c.land;
     let farm = &land.farms[owner];
     let key = c.desc.seed ^ 0x6f1e_1d5;
-    let far = farm.radius + farm.reach * 1.3 + m(15.0);
+    let far = farm.radius + farm.reach * 1.3 + m(15.0) + LATTICE;
     let (lo, hi) = (((farm.at - far) / LATTICE).floor().as_ivec2(), ((farm.at + far) / LATTICE).ceil().as_ivec2());
     let mut out: Vec<(u32, Vec2, Crop)> = Vec::new();
     for j in lo.y..=hi.y {
@@ -514,7 +516,11 @@ pub(super) fn fields_of(c: &Continent, owner: usize) -> Vec<(u32, Vec2, Crop)> {
             let (i, j) = merged(land, key, i, j);
             let s = site(key, i, j);
             let managed = land.managed_at(s);
-            if managed < EDGE || land.owner(s.x as i32, s.y as i32) != Some(owner) || farm.holds(s) {
+            // A field at the edge of the land whose middle lies out in the wild is the
+            // place's whose ground it is (see [`locate`]), and is named with the rest; one
+            // whose middle another place works is that place's.
+            let theirs = land.owner(s.x as i32, s.y as i32).is_some_and(|o| o != owner && managed >= EDGE);
+            if theirs || farm.holds(s) || (managed >= EDGE && land.owner(s.x as i32, s.y as i32) != Some(owner)) {
                 continue;
             }
             let field = hash3(key, i, j, 0x1d) | 1;
@@ -671,7 +677,7 @@ mod tests {
             let mut first = Vec::new();
             for a in 0..96 {
                 let dir = Vec2::from_angle(a as f32 / 96.0 * std::f32::consts::TAU);
-                for s in 0..(f.reach / 2.0) as i32 {
+                for s in 0..(f.reach * 0.65) as i32 {
                     let p = f.at + dir * (f.radius + s as f32 * 2.0);
                     if plot(&c, w.seed(), p.x as i32, p.y as i32).is_some_and(|q| q.crop.tilled()) {
                         first.push(s as f32 * 2.0);
@@ -693,7 +699,9 @@ mod tests {
             let spread = (first.iter().map(|d| (d - mean).powi(2)).sum::<f32>() / first.len() as f32).sqrt();
             let (lo, hi) = first.iter().fold((f32::MAX, 0.0f32), |(lo, hi), &d| (lo.min(d), hi.max(d)));
             println!("{:?} {:?} r {:.0}: plough from {lo:.0} to {hi:.0} past the edge, mean {mean:.0}, spread {spread:.1}, {} ways", f.kind, f.age, f.radius, first.len());
-            if spread > m(4.0) && hi - lo > m(15.0) && lo > m(1.0) {
+            // The land is only a few fields deep, sized to the households, so the plough
+            // can begin a few fields' depth apart at most.
+            if spread > m(3.0) && hi - lo > m(10.0) && lo > m(1.0) {
                 varied += 1;
             }
         }

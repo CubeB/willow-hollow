@@ -497,10 +497,10 @@ struct Hands {
 /// The most fields a settlement's farmers work at once, by its size.
 fn fields_worked(kind: Kind) -> usize {
     match kind {
-        Kind::Hamlet => 3,
-        Kind::Village => 4,
-        Kind::LargeVillage | Kind::Town => 5,
-        Kind::GreatTown => 6,
+        Kind::Hamlet => 2,
+        Kind::Village => 3,
+        Kind::LargeVillage | Kind::Town => 4,
+        Kind::GreatTown => 5,
     }
 }
 
@@ -589,7 +589,7 @@ fn out_in_land(
     let mut fields: Vec<Field> = Vec::new();
     let turn0 = unit(hash2(s.seed ^ 0xf1e1, k as i32, 0)) * std::f32::consts::TAU;
     let want = fields_worked(s.kind);
-    'rings: for ring in 0..12 {
+    'rings: for ring in 0..8 {
         let r = s.radius + worldgen::scale::m(10.0) + ring as f32 * worldgen::scale::m(9.0);
         let n = 16 + ring * 2;
         for i in 0..n {
