@@ -915,6 +915,13 @@ impl<'a> Cx<'a> {
         self.plants(parts);
     }
 
+    /// A stiff banner `wide` cells along x (or z if `across_z`) and `long` down from
+    /// `top`, in rows two cells deep, in cells of the frame (see [`cloth::hanging`]).
+    pub fn hanging(&mut self, top: IVec3, wide: i32, long: i32, across_z: bool, colour: impl Fn(i32, i32) -> Option<Voxel>) {
+        let parts = cloth::hanging(top, wide, long, across_z, 2, colour);
+        self.plants(parts);
+    }
+
     /// A sheet of cloth tied at four corners, in cells of the frame (see [`cloth::sheet`]).
     pub fn sheet(&mut self, corners: [IVec3; 4], colour: Voxel) {
         let parts = cloth::sheet(corners, colour);
