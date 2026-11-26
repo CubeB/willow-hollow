@@ -20,6 +20,12 @@ use worldgen::{
 pub trait Voxels {
     fn kind(&mut self, x: i32, y: i32, z: i32) -> Kind;
 
+    /// Whether the solid voxel here is rock darkened for the dark of a cave, which the eye
+    /// opens up to (see [`enclosure`]).
+    fn cave_dark(&mut self, _x: i32, _y: i32, _z: i32) -> bool {
+        true
+    }
+
     /// Which way the water in column `(x, z)` runs, metres per second along x and z;
     /// zero where it is still or there is none.
     fn current(&mut self, _x: i32, _z: i32) -> Vec2 {
@@ -30,10 +36,20 @@ pub trait Voxels {
 /// How far the rays of [`enclosure`] reach.
 const ENCLOSED_REACH: f64 = m64(14.0);
 
-/// How shut in by solid ground a point is: 0 in the open, 1 with rock overhead and all
-/// round, as deep in a cave. Rays go straight up, steeply up and nearly level, and those
-/// that climb count for most, and nowhere under open sky is more than half shut in, so
-/// standing in a ravine or against a cliff is still open. Leaves do not count: a wood is not a cave.
+/// How much a wall that is not a cave's darkened rock shuts the eye in, against 1 for
+/// one that is. A cave's dark is in the colour of its rock (`materials::cave_rock`), as
+/// the renderer has no sky occlusion: indoors, the walls of a house are lit by the sky as
+/// the shade outside is, and by the windows and the door, so the eye has next to nothing
+/// to open up to. Counted in full, a room was as shut in as a cave and lit six times
+/// over, and the daylight at its door burned out.
+const LIT_SHUT: f32 = 0.5;
+
+/// How shut in by the dark of a cave a point is: 0 in the open, 1 with dark rock
+/// overhead and all round, as deep in a cave. Rays go straight up, steeply up and nearly
+/// level, and those that climb count for most, and nowhere under open sky is more than
+/// half shut in, so standing in a ravine or against a cliff is still open. Leaves do not
+/// count: a wood is not a cave. Nor is a house, nor the mouth of a cave before its rock
+/// darkens, which count for only a part (`LIT_SHUT`).
 pub fn enclosure(pos: DVec3, v: &mut impl Voxels) -> f32 {
     let mut rays = vec![(DVec3::Y, 3.0f32)];
     for i in 0..6 {
@@ -50,7 +66,7 @@ pub fn enclosure(pos: DVec3, v: &mut impl Voxels) -> f32 {
         while t < ENCLOSED_REACH {
             let p = (pos + dir * t).floor().as_ivec3();
             if v.kind(p.x, p.y, p.z) == Kind::Solid {
-                shut += weight;
+                shut += weight * if v.cave_dark(p.x, p.y, p.z) { 1.0 } else { LIT_SHUT };
                 roofed |= dir == DVec3::Y;
                 break;
             }
@@ -60,6 +76,12 @@ pub fn enclosure(pos: DVec3, v: &mut impl Voxels) -> f32 {
     // With open sky straight overhead the place is lit from above, however close the
     // walls stand.
     shut / all * if roofed { 1.0 } else { 0.5 }
+}
+
+/// Whether `v` is one of the darker forms a cave's rock takes away from its mouth:
+/// `materials::cave_rock` registers them in order, nine to a tier.
+fn is_cave_rock(v: voxel::Voxel) -> bool {
+    (worldgen::materials::CAVE1_STONE..=worldgen::materials::CAVE3_FLOWSTONE).contains(&v)
 }
 
 /// Character size.
@@ -693,6 +715,11 @@ impl Voxels for Lazily<'_> {
         }
     }
 
+    fn cave_dark(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let col = (x.div_euclid(CHUNK), z.div_euclid(CHUNK));
+        self.0.peek(col).is_some_and(|chunks| is_cave_rock(voxel_in(chunks, x, y, z)))
+    }
+
     fn current(&mut self, x: i32, z: i32) -> Vec2 {
         let col = (x.div_euclid(CHUNK), z.div_euclid(CHUNK));
         if self.0.peek(col).is_none() {
@@ -744,6 +771,10 @@ impl Voxels for WorldVoxels {
         let chunks = load(&self.world, &mut self.columns, &mut self.currents, &mut self.trees, col);
         let v = voxel_in(chunks, x, y, z);
         self.world.materials().get(v).kind
+    }
+
+    fn cave_dark(&mut self, x: i32, y: i32, z: i32) -> bool {
+        is_cave_rock(self.voxel(x, y, z))
     }
 
     fn current(&mut self, x: i32, z: i32) -> Vec2 {
@@ -802,6 +833,31 @@ mod tests {
         // Under a canopy of leaves.
         let mut wood = Fake(|_, y, _| if y < 10 { Kind::Solid } else if y > 20 { Kind::Foliage } else { Kind::Air });
         assert_eq!(enclosure(eye, &mut wood), 0.0);
+    }
+
+    /// As `Fake`, for walls that people built rather than a cave's dark rock.
+    struct Built<F>(F);
+
+    impl<F: Fn(i32, i32, i32) -> Kind> Voxels for Built<F> {
+        fn kind(&mut self, x: i32, y: i32, z: i32) -> Kind {
+            (self.0)(x, y, z)
+        }
+
+        fn cave_dark(&mut self, _x: i32, _y: i32, _z: i32) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_room_is_not_a_cave() {
+        let eye = DVec3::new(0.5, 12.0, 0.5);
+        // A room nine voxels across under a roof, with no way out: as dark rock, it is a
+        // cave; as walls, a house, which the eye hardly opens up to.
+        let room = |x: i32, y: i32, z: i32| if (10..15).contains(&y) && x.abs() <= 4 && z.abs() <= 4 { Kind::Air } else { Kind::Solid };
+        let cave = enclosure(eye, &mut Fake(room));
+        let house = enclosure(eye, &mut Built(room));
+        assert!(cave > 0.95, "{cave}");
+        assert!(house > 0.0 && house <= LIT_SHUT + 1e-6, "{house}");
     }
 
     #[test]

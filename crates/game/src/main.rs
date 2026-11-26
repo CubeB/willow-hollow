@@ -3428,7 +3428,9 @@ fn main() -> Result<()> {
         }
         weather.settle(env.date, settings.year_days, warmth, settings.seed);
         env.air(season::humidity(biome), weather.wet * (1.0 - (weather.now.rain + weather.now.snow).min(1.0)));
-        env.adapt(player::enclosure(camera.pos, &mut voxels));
+        let shut_in = player::enclosure(camera.pos, &mut voxels);
+        log::info!("shut in {shut_in:.2}");
+        env.adapt(shut_in);
         let cascades: Vec<_> = streamer.cascades_near(camera.pos, m(120.0)).copied().collect();
         let springs: Vec<_> = streamer.springs_near(camera.pos, m(40.0)).copied().collect();
         let surf: Vec<_> = streamer.surf_near(camera.pos, m(60.0)).copied().collect();
