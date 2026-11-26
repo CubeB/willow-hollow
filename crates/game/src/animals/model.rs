@@ -742,11 +742,16 @@ pub struct Pose {
     /// A hen scratching at the ground: how far a foot rakes back, 0 to 1, the near foot
     /// when positive and the off one when negative.
     pub scratch: f32,
+    /// A fowl's feet, the near one first: where each is from the ground under its hip,
+    /// metres in the bird's own frame (out to its side, up, and ahead). The herd keeps
+    /// them, a foot on the ground staying where it was set down as the bird goes on over
+    /// it, so it never slides; and the legs are drawn reaching down to them.
+    pub feet: [[f32; 3]; 2],
 }
 
 impl Default for Pose {
     fn default() -> Self {
-        Pose { stride: 0.0, gait: Gait::Walk, reach: 0.0, graze: 0.0, alert: 0.0, look: 0.0, ears: 0.0, tail: 0.0, pitch: 0.0, afloat: false, flap: 0.0, scratch: 0.0 }
+        Pose { stride: 0.0, gait: Gait::Walk, reach: 0.0, graze: 0.0, alert: 0.0, look: 0.0, ears: 0.0, tail: 0.0, pitch: 0.0, afloat: false, flap: 0.0, scratch: 0.0, feet: [[0.0; 3]; 2] }
     }
 }
 
@@ -1179,15 +1184,67 @@ fn draw_bird(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &
     }
 }
 
-/// Draws a hen or a cock (or a junglefowl) with its feet at `feet`: a plump body tipped
-/// tail up, rounded with a breast, a saddle and the fluff under the tail; wings folded at
-/// its sides or out as it flaps; the tail a fan held up, a cock's with sickle feathers
-/// arching over; a hackled neck, a small head with its beak, a single comb in points and
-/// wattles under the beak; and two legs, feathered at the thigh, with three toes forward
-/// and one back. Pecking, it crouches and tips over until the beak is at the ground;
-/// stepping, each foot is lifted clear and set down again; scratching, one foot rakes
-/// back at a time.
+/// How far ahead of the ground under its hip a fowl sets a foot down at the full step
+/// of its gait, metres, and so how far behind it the foot is when it lifts it again:
+/// half the ground one step covers. A planted foot stays where it was set down while
+/// the body goes on over it (see [`Pose::feet`]), so one round of the stride, a step of
+/// each foot, covers four times this.
+pub fn fowl_reach(l: &Look, gait: Gait) -> f32 {
+    l.leg * match gait {
+        Gait::Walk => 0.5,
+        Gait::Trot => 0.7,
+        Gait::Run => 0.9,
+    }
+}
+
+/// How high a fowl lifts a foot it is bringing forward, at the top of the step, metres.
+pub fn fowl_lift(l: &Look) -> f32 {
+    l.leg * 0.28
+}
+
+/// Where a fowl's feet are (as [`Pose::feet`] has them) as it walks straight on at a
+/// steady pace, `stride` through its stride and stepping `reach` (0 to 1) of its gait's
+/// full step: each foot in turn set down ahead and left planted as the body goes over it
+/// for half the round, then lifted and brought forward again. The animals' gallery
+/// shows a fowl walking with it; out in the world the herd tracks each foot itself.
+pub fn steady_feet(l: &Look, gait: Gait, stride: f32, reach: f32) -> [[f32; 3]; 2] {
+    let pi = std::f32::consts::PI;
+    let a = fowl_reach(l, gait) * reach;
+    let mut feet = [[0.0; 3]; 2];
+    for (k, foot) in feet.iter_mut().enumerate() {
+        let u = (stride + pi * k as f32).rem_euclid(2.0 * pi);
+        *foot = if u < pi {
+            [0.0, 0.0, a * (1.0 - 2.0 * u / pi)]
+        } else {
+            let q = (u - pi) / pi;
+            [0.0, fowl_lift(l) * (pi * q).sin() * reach.min(1.0), -a * (pi * q).cos()]
+        };
+    }
+    feet
+}
+
+/// Draws a hen or a cock (or a junglefowl) with its feet at `feet`, in a few square
+/// blocks on a grid of a quarter of a cell (2.5 cm), as the world is built in cells and
+/// voxels: a plump body tipped tail up, with its breast before it (and a cock's saddle
+/// over his back); a wing folded at each side, or out as it flaps; the tail a fan held
+/// up, a cock's with two sickle feathers standing back from it; a thick hackled neck; a
+/// square head with its beak, its eyes, a comb stepped along the crown and the wattles
+/// under the beak; and two legs, feathered at the thigh, each on a flat foot.
+///
+/// The feet go where [`Pose::feet`] puts them and the legs reach down to them from the
+/// hips, so a foot on the ground stays put as the body goes over it, and one coming
+/// forward is lifted clear. Pecking, it crouches and tips over until the beak is at the
+/// ground; scratching, one foot rakes back at a time.
 fn draw_fowl(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &mut Vec<ParticleInstance>) {
+    /// The grid its blocks are sized and set on, metres.
+    const Q: f32 = 0.025;
+    let snap = |v: f32| (v / Q).round() * Q;
+    // A block centred across at `x`, from `y` and `z` up and ahead, `size` big, each
+    // measure on the grid and none less than one step of it.
+    let block = |x: f32, y: f32, z: f32, size: [f32; 3], c: Rgb| -> Piece {
+        let size = size.map(|v| snap(v).max(Q));
+        ([snap(x * 2.0) * 0.5 - size[0] * 0.5, snap(y), snap(z)], size, c)
+    };
     let frame = Frame::new(feet, cam, facing, pose.pitch);
     let (len, w, d) = (l.length, l.width, l.depth);
     let male = l.role == Role::Male;
@@ -1196,44 +1253,31 @@ fn draw_fowl(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &
     let mut part = |joint: Vec3, pitch: f32, turn: f32, roll: f32, pieces: &[Piece]| frame.part(out, joint, pitch, turn, roll, pieces);
     let tilt = -0.08 + pose.graze * 0.5;
     let middle = Vec3::new(0.0, leg + d * 0.5, 0.0);
-    let saddle = if male { l.neck_colour } else { l.coat };
-    part(
-        middle,
-        tilt,
-        0.0,
-        0.0,
-        &[
-            ([-w * 0.5, -d * 0.42, -len * 0.42], [w, d * 0.84, len * 0.8], l.coat),
-            ([-w * 0.45, -d * 0.52, len * 0.02], [w * 0.9, d * 0.82, len * 0.46], l.breast),
-            ([-w * 0.38, d * 0.3, -len * 0.36], [w * 0.76, d * 0.24, len * 0.5], saddle),
-            ([-w * 0.4, -d * 0.58, -len * 0.46], [w * 0.8, d * 0.34, len * 0.42], shade(l.breast, 0.94)),
-        ],
-    );
-    // Folded at the sides, the tips crossing over the tail; out and up as it flaps.
+    let mut body = vec![block(0.0, -d * 0.42, -len * 0.42, [w, d * 0.84, len * 0.8], l.coat), block(0.0, -d * 0.5, len * 0.02, [w * 0.88, d * 0.8, len * 0.42], l.breast)];
+    if male {
+        body.push(block(0.0, d * 0.3, -len * 0.38, [w * 0.76, d * 0.25, len * 0.5], l.neck_colour));
+    }
+    part(middle, tilt, 0.0, 0.0, &body);
+    // Folded at the sides, the tips over the tail; out and up as it flaps.
     for side in [1.0f32, -1.0] {
-        part(middle + Vec3::new(side * w * 0.48, d * 0.22, len * 0.08), tilt + 0.08, 0.0, side * (0.06 + pose.flap * 1.3), &[([-0.014, -d * 0.6, -len * 0.52], [0.028, d * 0.62, len * 0.72], l.wing)]);
+        part(middle + Vec3::new(side * (w * 0.5 + Q * 0.25), d * 0.22, len * 0.08), tilt + 0.08, 0.0, side * (0.06 + pose.flap * 1.3), &[block(0.0, -d * 0.6, -len * 0.52, [Q, d * 0.62, len * 0.72], l.wing)]);
     }
     // The tail, a fan held up and back from the rump; a cock's tall, with two sickle
-    // feathers arching back and over.
+    // feathers standing up and back over it.
     let root = middle + tip(Vec3::new(0.0, d * 0.22, -len * 0.4), tilt);
     let t = l.tail;
-    let fan = |wide: f32, tall: f32, c: Rgb| -> Piece { ([-w * wide * 0.5, -0.01, -0.025], [w * wide, tall, 0.035], c) };
     let sway = pose.tail * 0.12;
     if male {
-        part(root, -0.35, sway, 0.0, &[fan(0.5, t * 0.75, l.tail_colour)]);
-        for (k, (lean, long)) in [(-0.55f32, 1.0f32), (-0.95, 0.85)].into_iter().enumerate() {
-            let side = if k == 0 { 0.012 } else { -0.012 };
-            let sheen = shade(l.tail_colour, 1.25 - 0.15 * k as f32);
-            let joint = root + Vec3::new(side, 0.0, 0.0);
-            part(joint, lean, sway, 0.0, &[([-0.012, 0.0, -0.015], [0.024, t * 0.7 * long, 0.03], sheen)]);
-            let top = joint + spin(tip(Vec3::new(0.0, t * 0.7 * long, 0.0), lean), sway);
-            part(top, lean - 1.5, sway, 0.0, &[([-0.012, 0.0, -0.015], [0.024, t * 0.55 * long, 0.03], sheen)]);
+        part(root, -0.35, sway, 0.0, &[block(0.0, -0.01, -0.025, [w * 0.5, t * 0.75, 0.05], l.tail_colour)]);
+        for (k, lean) in [-0.7f32, -1.1].into_iter().enumerate() {
+            let side = if k == 0 { Q * 0.5 } else { -Q * 0.5 };
+            part(root + Vec3::new(side, 0.0, 0.0), lean, sway, 0.0, &[block(0.0, 0.0, -Q * 0.5, [Q, t * 0.8, Q], shade(l.tail_colour, 1.2 - 0.1 * k as f32))]);
         }
     } else {
-        part(root, -0.4, sway, 0.0, &[fan(0.62, t * 0.95, l.tail_colour), fan(0.36, t * 1.15, shade(l.tail_colour, 0.88))]);
+        part(root, -0.4, sway, 0.0, &[block(0.0, -0.01, -0.025, [w * 0.6, t * 1.05, 0.05], l.tail_colour)]);
     }
-    // The neck up from the front of the body, its hackles a cape over the shoulders,
-    // and the head on it; pecking, the neck tips over to bring the beak to the ground.
+    // The neck up from the front of the body, thick with its hackles, and the head on
+    // it; pecking, the neck tips over to bring the beak to the ground.
     let neck_root = middle + tip(Vec3::new(0.0, d * 0.24, len * 0.34), tilt);
     let (nw, n) = (l.neck_width, l.neck);
     let lean = 0.15;
@@ -1250,59 +1294,45 @@ fn draw_fowl(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &
         }
     }
     let bend = lean * (1.0 - pose.alert) - 0.12 * pose.alert + (hi - lean) * pose.graze;
-    let cape = if male { 0.95 } else { 0.7 };
-    part(
-        neck_root,
-        bend,
-        pose.look * 0.4,
-        0.0,
-        &[([-nw * 0.5, -nw * 0.3, -nw * 0.5], [nw, n + nw * 0.3, nw], l.neck_colour), ([-nw * 0.68, -nw * 0.45, -nw * 0.75], [nw * 1.36, n * cape, nw * 1.2], l.neck_colour)],
-    );
+    part(neck_root, bend, pose.look * 0.4, 0.0, &[block(0.0, -nw * 0.4, -nw * 0.7, [nw * 1.3, n + nw * 0.4, nw * 1.25], l.neck_colour)]);
     let crown = neck_root + spin(tip(Vec3::new(0.0, n, 0.0), bend), pose.look * 0.4);
     let mut head: Vec<Piece> = vec![
-        ([-hw * 0.5, 0.0, -hl * 0.4], [hw, hh, hl], l.face),
-        ([-hw * 0.17, hh * 0.32, hl * 0.58], [hw * 0.34, hh * 0.26, hl * 0.36], l.bill),
-        ([-hw * 0.13, hh * 0.18, hl * 0.62], [hw * 0.26, hh * 0.16, hl * 0.26], shade(l.bill, 0.85)),
-        ([-hw * 0.5 - 0.005, hh * 0.55, hl * 0.22], [0.01, 0.016, 0.016], EYE),
-        ([hw * 0.5 - 0.005, hh * 0.55, hl * 0.22], [0.01, 0.016, 0.016], EYE),
+        block(0.0, 0.0, -hl * 0.4, [hw, hh, hl], l.face),
+        block(0.0, hh * 0.3, hl * 0.6, [hw * 0.4, hh * 0.3, hl * 0.4], l.bill),
+        // Both eyes in one block through the head, showing at either side.
+        block(0.0, hh * 0.5, hl * 0.1, [hw + Q * 0.4, Q, Q], EYE),
     ];
     if let Some(comb) = l.comb {
-        // A single comb: a blade along the crown with points standing up from it, and
-        // the wattles hanging under the beak, both far bigger on a cock.
-        let (tall, hang) = if male { (0.05, 0.04) } else { (0.022, 0.018) };
+        // A single comb stepped along the crown, and the wattles under the beak, both
+        // far bigger on a cock.
+        let (tall, hang) = if male { (0.05, 0.04) } else { (0.025, 0.025) };
         let (tall, hang) = (tall * l.size, hang * l.size);
         head.extend([
-            ([-0.008, hh * 0.9, -hl * 0.25], [0.016, tall * 0.45, hl * 0.85], comb),
-            ([-0.008, hh * 0.9, hl * 0.18], [0.016, tall, hl * 0.16], comb),
-            ([-0.008, hh * 0.9, -hl * 0.12], [0.016, tall * 0.85, hl * 0.16], comb),
-            ([-hw * 0.24, -hang + hh * 0.15, hl * 0.4], [hw * 0.2, hang, hl * 0.2], comb),
-            ([hw * 0.04, -hang + hh * 0.15, hl * 0.4], [hw * 0.2, hang, hl * 0.2], comb),
+            block(0.0, hh, -hl * 0.3, [Q, tall * 0.5, hl * 0.9], comb),
+            block(0.0, hh, -hl * 0.05, [Q, tall, hl * 0.4], comb),
+            block(0.0, hh * 0.2 - hang, hl * 0.45, [hw * 0.4, hang, Q], comb),
         ]);
     }
     part(crown, bend * 0.55 - lean * 0.3, pose.look, 0.0, &head);
-    // Two legs, stepping in turn: the foot coming forward is lifted clear, the one on
-    // the ground stays put; scratching, one rakes back.
-    let lw = (w * 0.11).max(0.018);
-    let foot = lw * 2.6;
+    // Two legs reaching from the hips down to where the feet are: a foot on the ground
+    // stays put, one coming forward is lifted clear; scratching, one rakes back.
+    let lw = snap((w * 0.11).max(0.018)).max(Q);
+    let foot = snap(lw * 2.6);
     for (k, side) in [1.0f32, -1.0].into_iter().enumerate() {
-        let hip = Vec3::new(side * w * 0.22, leg + 0.01, len * 0.04 + crouch * 0.4);
-        let (s, c) = (pose.stride + std::f32::consts::PI * k as f32).sin_cos();
+        let hip = Vec3::new(side * w * 0.22, leg + 0.01, crouch * 0.4);
         let rake = if (pose.scratch > 0.0) == (k == 0) { pose.scratch.abs() } else { 0.0 };
-        let swing = s * 0.5 * pose.reach + rake * 0.75;
-        let lift = (leg * 0.3 * pose.reach * c.max(0.0)).max(leg * 0.2 * rake);
-        let thigh = shade(l.breast, 0.92);
-        part(
-            hip,
-            swing,
-            0.0,
-            0.0,
-            &[
-                ([-lw * 1.15, -leg * 0.3, -lw * 1.3], [lw * 2.3, leg * 0.42, lw * 2.6], thigh),
-                ([-lw * 0.5, -leg - 0.01 + lift, -lw * 0.5], [lw, leg * 0.8, lw], l.socks),
-                ([-foot * 0.5, -leg + lift, -lw * 0.3], [foot, lw * 0.45, foot * 1.15], l.socks),
-                ([-lw * 0.3, -leg + lift, -foot * 0.5], [lw * 0.6, lw * 0.45, foot * 0.5], l.socks),
-            ],
-        );
+        let [x, lift, z] = pose.feet[k];
+        let at = Vec3::new(side * w * 0.22 + x, lift.max(l.leg * 0.2 * rake), z - l.leg * 0.6 * rake);
+        // The leg's length and how it leans to reach there: rolled out to the side, then
+        // tipped back or forward (as Frame::part turns a part).
+        let v = at - hip;
+        let reach = v.length().max(1e-3);
+        let roll = (v.x / reach).clamp(-1.0, 1.0).asin();
+        let pitch = (-v.z).atan2(-v.y);
+        part(hip, pitch, 0.0, roll, &[block(0.0, -reach * 0.3, -lw * 1.3, [lw * 2.3, reach * 0.42, lw * 2.6], shade(l.breast, 0.92)), block(0.0, -reach, -lw * 0.5, [lw, reach * 0.8, lw], l.socks)]);
+        // The foot flat on the ground, its toes drooping as it is lifted.
+        let droop = (at.y / fowl_lift(l).max(1e-3)).clamp(0.0, 1.0) * 0.5;
+        part(at, droop, 0.0, 0.0, &[([-foot * 0.5, 0.0, -lw * 0.5], [foot, Q, foot * 1.2], l.socks)]);
     }
 }
 

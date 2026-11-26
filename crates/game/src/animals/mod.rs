@@ -657,10 +657,13 @@ pub fn stand_gallery(g: &Gallery, seed: u32, eye: DVec3, yaw: f32, clock: f32, g
             // Side on, nose to the camera's right.
             let facing = yaw + std::f32::consts::FRAC_PI_2 + g.turn;
             let k = i as f32;
+            let (stride, gait, reach) = (clock * 4.0 + k * 0.9, g.gait.unwrap_or(Gait::Walk), if g.gait.is_some() { 1.0 } else { 0.0 });
             let pose = Pose {
-                stride: clock * 4.0 + k * 0.9,
-                gait: g.gait.unwrap_or(Gait::Walk),
-                reach: if g.gait.is_some() { 1.0 } else { 0.0 },
+                stride,
+                gait,
+                reach,
+                // A fowl's feet set down and lifted in step, as it walks on.
+                feet: model::steady_feet(&l, gait, stride, reach),
                 graze: if g.graze { 1.0 } else { 0.0 },
                 alert: if g.alert { 1.0 } else { 0.0 },
                 look: if g.alert { -0.7 } else { ((k * 1.3 + clock * 0.5).sin()) * 0.25 },
