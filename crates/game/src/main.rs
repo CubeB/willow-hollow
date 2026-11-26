@@ -2712,6 +2712,7 @@ impl Running {
         self.sub.lap(9);
         self.map.corner = self.settings.minimap;
         self.map.hour = self.env.time;
+        self.map.sky = minimap::clock::Sky::of(&self.env);
         self.map.met = self.travellers.marks();
         let (quarried, charted): (Vec<_>, Vec<_>) = self.journal.charted().iter().partition(|c| villagers::notices::by_masons(&c.key));
         self.map.charted = charted.iter().map(|c| (c.at, c.reach)).collect();
@@ -3855,6 +3856,7 @@ fn main() -> Result<()> {
             }
             let Some(map) = &mut map else { return };
             map.hour = env.time;
+            map.sky = minimap::clock::Sky::of(&env);
             map.update(&gpu, camera.pos, camera.forward(), true, 0.0);
             map.draw(&gpu, encoder, view, opts.size);
             if text {

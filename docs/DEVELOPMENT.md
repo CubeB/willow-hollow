@@ -180,6 +180,11 @@ passed are visited, which is what puts a name on the things people built. `--tim
 ./target/release/game.exe --seed 1 --screenshot map.png --over 36830,35610,2 --time 10 --weather clear --no-audio --bigmap 6 --bigmap-turn 200,40 --walked "21846,27358;26424,28346;30866,30264;33928,37020"
 ```
 
+Under the corner map is a little clock (`minimap/clock.rs`, #68): a face with an hour
+and a minute hand, and a strip of sky with the sun or the moon in it where the renderer
+has them (`Environment::sun_pos` and `sun_dir`), seen looking south. It goes with the
+corner map, so `--minimap` with `--time` shows it.
+
 Indoors and in caves the eye opens up to the dark (`Environment::adapt`, from
 `player::enclosure`, which a screenshot logs as `shut in`). A cave's dark is in the
 colour of its rock (`materials::cave_rock`), as the renderer has no sky occlusion, so

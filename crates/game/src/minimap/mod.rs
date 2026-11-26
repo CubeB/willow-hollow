@@ -31,6 +31,7 @@
 //!
 //! [`build`] is the older still image of a whole continent, for `--map FILE`.
 
+pub mod clock;
 pub mod gpu;
 pub mod light;
 pub mod marks;
@@ -349,6 +350,8 @@ pub struct Minimap {
     /// How rested the player is, 0 to 1 (see rested.rs): a quiet word under the corner
     /// map while it lasts.
     pub rested: f32,
+    /// Where the sun and moon are, for the clock under the corner map (clock.rs).
+    pub sky: clock::Sky,
     /// Where the parties of settlers the player has met have got to, in world voxels.
     pub met: Vec<DVec2>,
     /// The country a guild house's wayfarers have charted (#207), its middle in world
@@ -496,6 +499,7 @@ impl Minimap {
             camps: Vec::new(),
             told: Vec::new(),
             rested: 0.0,
+            sky: clock::Sky::default(),
             met: Vec::new(),
             charted: Vec::new(),
             quarried: Vec::new(),
@@ -1137,7 +1141,7 @@ impl Minimap {
             return;
         }
         let f = self.frame(w, h);
-        let u = Uniforms {
+        let mut u = Uniforms {
             screen: [w, h],
             centre: f.centre.into(),
             half: f.half.into(),
@@ -1178,6 +1182,10 @@ impl Minimap {
             let at = [f.centre.x - f.half.x + 4.0 * f.s, f.centre.y + f.half.y + 16.0 * f.s];
             labels.push(Label { pos: at, text: "Rested".into(), size: 13.0 * f.s, color: [255, 214, 150, (235.0 * fade) as u8], left: true, right: false });
         }
+
+        // The hour on a little clock under the map, and the sun or moon across a strip of
+        // sky under that.
+        u.strip = clock::draw(Vec2::new(f.centre.x, f.centre.y + f.half.y), f.s, self.hour, &self.sky, &mut out);
 
         // The player, always facing up the map, and where north has got to.
         if let Some((me, _)) = place(xz(self.player)) {

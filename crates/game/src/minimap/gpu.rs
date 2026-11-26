@@ -15,6 +15,19 @@ pub const RING: u32 = 7;
 pub const LINE: u32 = 9;
 /// The map's own shape, filled with one colour: what the corner map's model lies on.
 pub const PANEL: u32 = 10;
+/// The clock under the corner map (see clock.rs): its face, and a hand, a bar with round
+/// ends as long and as thick as its size.
+pub const FACE: u32 = 11;
+pub const HAND: u32 = 12;
+/// The strip of sky under the clock, filled with its colour and paler toward the
+/// horizon; the hills along its foot; and its pale frame.
+pub const SKY: u32 = 13;
+pub const HILLS: u32 = 14;
+pub const FRAME: u32 = 15;
+/// Added to a kind: drawn off the map, where the map would cut it off.
+pub const FREE: u32 = 16;
+/// Added to a kind: kept within the strip of sky instead of the map.
+pub const IN_SKY: u32 = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
@@ -26,6 +39,9 @@ pub struct Uniforms {
     pub round: f32,
     pub time: f32,
     pub corner: f32,
+    pub pad: [f32; 2],
+    /// The strip of sky's middle and half its size, in pixels (see clock.rs).
+    pub strip: [f32; 4],
 }
 
 /// One quad: the map, a mark, the arrow.
