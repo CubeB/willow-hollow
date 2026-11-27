@@ -2257,7 +2257,7 @@ impl Running {
         } else if let Some(i) = self.fleet.nearest(self.player.pos, BOARD_REACH) {
             let boat = self.fleet.take(i);
             self.player.board(boat.pos, boat.heading);
-        } else if !self.read_board() && !self.greet() && !self.light_incense() && !self.light_lamp() && !self.make_camp() {
+        } else if !self.read_board() && !self.greet() && !self.greet_traveller() && !self.light_incense() && !self.light_lamp() && !self.make_camp() {
             self.gather();
         }
     }
@@ -2324,10 +2324,39 @@ impl Running {
         true
     }
 
+    /// Stops to talk with whoever of the travellers is near enough (#212): they turn to
+    /// the player and the talk window opens, the world's time held while it lasts. False
+    /// with nobody near.
+    fn greet_traveller(&mut self) -> bool {
+        let feet = self.player.eye() - DVec3::new(0.0, player::EYE_HEIGHT, 0.0);
+        let Some(talk) = self.travellers.talk_with(feet) else { return false };
+        log::info!("talking: {}", talk.text());
+        if let Some(head) = self.travellers.talker_head() {
+            let to = head - self.player.eye();
+            self.camera.yaw = (to.z.atan2(to.x) as f32).rem_euclid(std::f32::consts::TAU);
+            self.camera.pitch = (to.y.atan2(to.x.hypot(to.z)) as f32).clamp(-0.6, 0.6);
+        }
+        self.talk = Some(talk);
+        self.want_grab = false;
+        self.set_grab(false);
+        true
+    }
+
     /// Says the `k`th thing (from 0) in the talk going on: taking leave ends it, with
     /// their last word along the foot of the view.
     fn choose_talk(&mut self, k: usize) {
         let Some(mut talk) = self.talk.take() else { return };
+        // A traveller says their own things (#212).
+        if travellers::talk::is_traveller(talk.who) {
+            let going = !self.travellers.choose(&mut talk, k);
+            log::info!("talking: {}", talk.text());
+            let word = format!("{}:  {}", talk.name, talk.said);
+            self.talk = Some(talk);
+            if going {
+                self.end_talk(Some(word));
+            }
+            return;
+        }
         let met = talk.met;
         let (hour, date, year) = (self.env.time, self.env.date, self.env.year);
         let Some(c) = self.villagers.conversation(talk.who, met, hour, date, year) else { return self.end_talk(None) };
@@ -2346,6 +2375,7 @@ impl Running {
     fn end_talk(&mut self, word: Option<String>) {
         self.talk = None;
         self.villagers.talking(None);
+        self.travellers.end_talk();
         if let Some(word) = word {
             self.notice = Some((word, 4.0));
         }
@@ -2541,7 +2571,9 @@ impl Running {
         self.cpu.lap(1);
 
         // A talk ends if whoever it was with is no longer about, or the player has left the ground.
-        if self.talk.as_ref().is_some_and(|t| self.villagers.resident(t.who).is_none() || !self.walking || self.player.mode != Mode::Walk) {
+        let feet = self.player.eye() - DVec3::new(0.0, player::EYE_HEIGHT, 0.0);
+        let gone = |t: &dialogue::Talk| if travellers::talk::is_traveller(t.who) { !self.travellers.still_talking(feet) } else { self.villagers.resident(t.who).is_none() };
+        if self.talk.as_ref().is_some_and(|t| gone(t) || !self.walking || self.player.mode != Mode::Walk) {
             self.end_talk(None);
         }
         // While talking, the world waits (#204): the day, the weather and what lives in
@@ -2705,6 +2737,7 @@ impl Running {
         self.crows.draw(self.camera.pos, &mut self.props);
         people::draw_all(&self.people, false, self.camera.pos, &mut self.props);
         self.animals.draw(self.camera.pos, &mut self.props);
+        self.travellers.held = self.talk.is_some();
         self.travellers.draw(self.camera.pos, clock, &mut self.props);
         if self.walking {
             match self.player.mode {
@@ -2863,7 +2896,7 @@ impl Running {
                 let feet = self.player.eye() - DVec3::new(0.0, player::EYE_HEIGHT, 0.0);
                 let read = self.villagers.board_in_sight(self.player.eye(), self.camera.forward()).map(|(_, name)| format!("E to read {name}"));
                 let greet = || self.villagers.within_reach(feet).map(|(_, name)| format!("E to greet {name}"));
-                read.or_else(greet).or_else(|| self.incense_prompt()).or_else(|| self.lamp_prompt()).or_else(|| self.camp_prompt()).or_else(|| self.within_reach.as_ref().map(|(_, item)| format!("E to gather  {}", item.name)))
+                read.or_else(greet).or_else(|| self.travellers.prompt(feet)).or_else(|| self.incense_prompt()).or_else(|| self.lamp_prompt()).or_else(|| self.camp_prompt()).or_else(|| self.within_reach.as_ref().map(|(_, item)| format!("E to gather  {}", item.name)))
             }
         };
         // What has just come to hand, and what it is for, fading out.
@@ -3673,6 +3706,20 @@ fn main() -> Result<()> {
         if let Some(animals) = &animals {
             animals.draw(camera.pos, &mut props);
         }
+        // Or talked with on the road, if one of them is awake and ashore near the camera,
+        // the talk window over the view (#212).
+        let mut talked = None;
+        if let Some(said) = opts.shot_talk {
+            let feet = figure.as_ref().map_or(camera.pos - DVec3::new(0.0, player::EYE_HEIGHT, 0.0), |(feet, _)| *feet);
+            if let Some(mut talk) = travellers.talk_within(feet, m64(12.0)) {
+                if let Some(n) = said {
+                    travellers.choose(&mut talk, n.saturating_sub(1));
+                }
+                log::info!("talking: {}", talk.text());
+                travellers.held = true;
+                talked = Some(talk);
+            }
+        }
         // Their legs and oars at the renderer's clock, so two stills can show them moving.
         travellers.draw(camera.pos, std::env::var("VOXEL_CLOCK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6), &mut props);
         for s in &travellers.seen {
@@ -3706,8 +3753,7 @@ fn main() -> Result<()> {
             }
         }
         // Or talked with, the talk window over the view (#204).
-        let mut talked = None;
-        if let Some(said) = opts.shot_talk {
+        if let Some(said) = opts.shot_talk.filter(|_| talked.is_none()) {
             let nearest = folk.seen().iter().filter(|f| f.task != Some(character::Task::Lie)).min_by(|a, b| a.feet.distance(foot).total_cmp(&b.feet.distance(foot))).map(|f| f.who);
             match nearest.and_then(|who| Some((who, folk.greet(who, foot, 0, env.time, env.date)?))) {
                 Some((who, greeting)) => {

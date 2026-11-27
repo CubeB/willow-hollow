@@ -146,7 +146,7 @@ fn campers_camp_off_the_trail_on_dry_ground() {
                 let s = p.at(20.0, 0.3, Water::CALM).expect("a camper");
                 let (fire, _) = s.fire.expect("a fire");
                 assert!(off_trail(&c.trails, flat(fire)) > m(0.8), "a camper's fire on the trail at {fire}");
-                let props: Vec<Vec2> = std::iter::once(flat(fire)).chain(s.tents.iter().chain(&s.bedrolls).map(|t| flat(t.0))).collect();
+                let props: Vec<Vec2> = std::iter::once(flat(fire)).chain(s.bedrolls.iter().map(|t| flat(t.0))).collect();
                 assert!(wet(c, *seed, &props).iter().all(|w| !w), "a camp in the water at {fire}");
             }
         }
@@ -181,15 +181,15 @@ fn settlers_keep_to_the_trails_and_camp_off_them() {
                         walking += 1;
                     }
                 }
-                // In camp: the fire, the carts and the tents off the trail and dry.
+                // In camp: the fire, the carts and the bedrolls off the trail and dry.
                 for hour in [3.0, 20.0] {
                     let Some(s) = p.at(hour, 0.3, Water::CALM) else { continue };
                     let (fire, _) = s.fire.expect("a camp has a fire");
                     assert!(off_trail(net, flat(fire)) > m(3.0), "a settlers' fire on the trail at {fire}");
-                    for t in s.carts.iter().map(|c| c.at).chain(s.tents.iter().map(|t| t.0)) {
-                        assert!(off_trail(net, flat(t)) > m(0.5), "a cart or tent on the trail at {t}");
+                    for (what, t) in s.carts.iter().map(|c| ("cart", c.at)).chain(s.bedrolls.iter().map(|t| ("bedroll", t.0))) {
+                        assert!(off_trail(net, flat(t)) > m(0.5), "a {what} on the trail at {t}, the fire at {fire}, {} off it", off_trail(net, flat(fire)));
                     }
-                    let props: Vec<Vec2> = std::iter::once(flat(fire)).chain(s.tents.iter().map(|t| flat(t.0))).collect();
+                    let props: Vec<Vec2> = std::iter::once(flat(fire)).chain(s.bedrolls.iter().map(|t| flat(t.0))).collect();
                     assert!(wet(c, *seed, &props).iter().all(|w| !w), "a settlers' camp in the water at {fire}");
                     camps += 1;
                 }
@@ -211,7 +211,7 @@ fn settlers_walk_on_from_where_they_camped() {
                 let (Some(evening), Some(next)) = (p.at(20.0, 0.3, Water::CALM), travel.near(c, day + 1, Vec2::ZERO, f32::INFINITY).into_iter().find(|q| q.id() == p.id())) else { continue };
                 let Some(morning) = next.at(3.0, 0.3, Water::CALM) else { continue };
                 assert_eq!(evening.fire.map(|f| f.0), morning.fire.map(|f| f.0), "they woke somewhere other than where they slept");
-                assert_eq!(evening.tents, morning.tents);
+                assert_eq!(p.at(23.0, 0.3, Water::CALM).map(|s| s.bedrolls), Some(morning.bedrolls.clone()), "they slept somewhere other than where they woke");
                 assert_eq!(evening.carts, morning.carts);
                 checked += 1;
             }

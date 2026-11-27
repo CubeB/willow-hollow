@@ -1,0 +1,122 @@
+# What travellers on the road say when the player stops to talk (#212): lone campers by the
+# long trails, settlers moving house or taking goods to trade, and boat crews ashore.
+#
+# Each [section] is a list of lines, one to a line, and one is picked by the traveller and
+# what is asked. Sections ending in a kind of traveller (camper, settler, merchant, boat)
+# are said only by them; the others by anyone. Slots:
+#   {from}      the settlement they come from
+#   {to}        the settlement they are going to
+#   {season}    spring, summer, autumn or winter
+#   {time}      morning, afternoon or evening
+#   {nth}       which day of their journey this is: first, second, ...
+#   {left}      how long they have still to go: tomorrow, in three days
+#   {way}       the way they are going, by the compass: north, south-east
+#   {far}       how far off their journey's end is, roughly: a few miles
+# A line with a slot there is nothing for (a camper has no {to}) is never picked.
+
+[open]
+Good {time}. Mind the fire, it spits.
+Oh, good {time}. You gave me a start, coming up quiet like that.
+Good {time} to you. Walking far?
+Well met. Not many on this road at this hour.
+
+[open camper]
+Good {time}. You're welcome to warm your hands, there's wood enough.
+Ah, company. Good {time}. I don't see a soul out here most days.
+Good {time}. Pull up a bit of ground, if you like.
+
+[open settler]
+Good {time}! You'll forgive the mess, we've half our house on that cart.
+Good {time}. Don't mind the little ones, they're tired of walking.
+Hello there. We're bound for {to}, if you're wondering at the cart.
+
+[open merchant]
+Good {time}. Nothing for sale on the road, mind, it's all for {to}.
+Good {time} to you. Fine weather for the road, or fine enough.
+
+[open boat]
+Good {time}. We're tied up for the night, you'll have seen the boat.
+Hello. Come to look at the boat? Everyone does.
+
+[from camper]
+From {from}, a day's walk back. I come out this way most {season}s, for the quiet.
+{from}. I've a room there, but I sleep better out here.
+I'm from {from}. My sister thinks I'm mad, sleeping out.
+
+[from settler]
+From {from}. Or we were. We're making a new start of it in {to}.
+{from}, all our lives. There was no more room there, so we're off to {to}.
+{from}. My mother's people are in {to}, and they've land to spare.
+
+[from merchant]
+{from}, born and bred. I take what they make to {to} and bring back what they don't.
+From {from}. The cart's full of their cloth and the best of their honey.
+{from}. Same road every few weeks, I could walk it asleep.
+
+[from boat]
+Out of {from}. We work the river between there and {to}.
+{from}. The boat was my father's before me.
+
+[bound camper]
+Nowhere much. That's rather the point. I'll be back in {from} by the week's end.
+Back to {from}, in a few days. Not before I've had my fill of the quiet.
+Home to {from}, when the weather turns.
+
+[bound settler]
+To {to}, {far} on, {way} of here. We'll be there {left}, if the weather holds.
+{to}. This is our {nth} day out. {left} and we're there, they say.
+{to}, {way} along this road. {left}, if the little ones keep walking.
+
+[bound merchant]
+To {to}, {far} on. I'll be there {left} and back on this road in a week.
+{to}. {left}, if the cart holds together.
+
+[bound boat]
+To {to}, and back again after. The river doesn't change much.
+{to}, with the morning. It's gentle water most of the way.
+
+[road]
+Dry underfoot, mostly. Mind the soft ground where it dips.
+Quiet. I've seen more crows than people since I set out.
+It's a good road, as roads go. Keep to the worn track and you won't go far wrong.
+Long, but kind enough. The trees give shade in the heat of the day.
+
+[road settler]
+This is our {nth} day on it. My feet know every stone.
+Hard on the cart. We lost a wheel on the second day and had to make do.
+Long. The children ask how far it is every mile.
+
+[road merchant]
+I know every rut of it. There's one past the bend that has had my wheel twice.
+It's kinder than it was. Someone's been filling in the holes.
+
+[road camper]
+I couldn't tell you. I walked a few miles of it and sat down here.
+Pleasant, this stretch. There's water close by, and dry ground to sleep on.
+
+[road boat]
+The river's kind this {season}. The road along it, I couldn't say.
+We go by water, it's easier on the legs. Mind, the carrying round the falls isn't.
+
+[news]
+They were saying in {from} that it'll be a good {season} for the bees.
+There's talk in {from} of a new well being dug. About time, too.
+Nothing much. The price of salt's gone up again, which is no news at all.
+They had a wedding in {from} before I left. Half the place was dancing till dawn.
+Someone in {from} said there were wolves seen up on the high ground. I'll believe it when I hear one.
+I heard the miller's boy in {from} is to be married. Poor girl.
+Nothing worth the telling. The weather, the harvest, who owes who a cow.
+
+[news settler]
+They're sorry to see us go, in {from}. Or they said they were.
+The word in {to} is there's good land going by the water. We'll see.
+
+[news merchant]
+Wool's cheap and iron's dear, same as ever.
+They say the market in {to} is the best in a year. I'll believe it when I've sold.
+
+[farewell]
+Safe road to you.
+Go well. Mind how you go after dark.
+Fair winds, as the boatmen say.
+Good {time} to you, then.

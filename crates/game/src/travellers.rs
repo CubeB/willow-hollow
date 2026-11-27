@@ -17,6 +17,15 @@
 //! the fire, fishing, sketching, asleep on a bedroll, at the oars, pulling a handcart,
 //! carrying goods or a boat round a portage. The oxen and donkeys that draw some settlers'
 //! carts are drawn as the herds' beasts are (#206), walking in the shafts.
+//!
+//! In camp they are never still for long (#212): a sleeper turns half over, stretches or
+//! sits up a while; someone by the fire gets up to poke it, stretches, or walks a few steps
+//! out and back. This follows from the clock and who they are, as the rest does. Their
+//! handcart is the settlements' own (`cart`), its handle bar in the hands of whoever pulls
+//! it; and the player can stop and talk with any of them who is awake and ashore (`talk`).
+
+mod cart;
+pub mod talk;
 
 use std::{collections::HashMap, sync::Arc, thread::JoinHandle};
 
@@ -35,7 +44,8 @@ use worldgen::{
 
 use crate::{
     animals::model,
-    character::{self, Carried, Gait, Look, Pose, Task},
+    character::{self, Build, Carried, Gait, Look, Pose, Task},
+    dialogue::Talk,
     inventory,
     particles::{self, ParticleInstance},
     people::{Age, Person, Trade},
@@ -47,8 +57,12 @@ use crate::{
 const PLAN_REACH: f32 = m(300.0);
 const REPLAN: f64 = m64(70.0);
 /// Beyond this nothing of a party is drawn: its people are gone from sight before it
-/// (`character::SIGHT`), and its boats, carts and tents soon after.
+/// (`character::SIGHT`), and its boats and carts soon after.
 const SEEN: f64 = m64(230.0);
+/// How near the player must be to a traveller to talk with them, as with the people of
+/// the settlements; and how far off they may go before the talk ends.
+const TALK_REACH: f64 = m64(3.0);
+const TALK_LEAVE: f64 = m64(7.0);
 /// Most parties drawn at once, nearest first.
 const MOST: usize = 10;
 /// Most boxes the travellers take of the props' buffer in a frame, nearest first: what a
@@ -94,6 +108,8 @@ struct Planned {
 pub struct Seen {
     pub scene: Scene,
     origin: DVec3,
+    /// The continent it is on.
+    cell: (i32, i32),
     pub distance: f64,
 }
 
@@ -128,6 +144,15 @@ pub struct Travellers {
     rough: Option<(i64, f32)>,
     /// How many boxes were drawn last frame.
     pub drawn: usize,
+    /// The handcarts as built, by country and load (#212).
+    carts: HashMap<(Region, u32), Vec<cart::Part>>,
+    /// The world is waiting while the player talks: everyone stands where they are.
+    pub held: bool,
+    /// Who the player is talking with, if a traveller, and where the player stands, to
+    /// turn to them (#212).
+    talking: Option<(talk::Traveller, DVec3)>,
+    /// How many times each traveller has been talked with, by seed.
+    talks: HashMap<u32, u32>,
 }
 
 impl Travellers {
@@ -144,6 +169,10 @@ impl Travellers {
             when: When { hour: 12.0, date: 0.0, year: 0, year_days: 24.0, day_minutes: 40.0 },
             rough: None,
             drawn: 0,
+            carts: HashMap::new(),
+            held: false,
+            talking: None,
+            talks: HashMap::new(),
         }
     }
 
@@ -265,7 +294,7 @@ impl Travellers {
             let Some(scene) = plan.at(self.when.hour, self.when.date, water) else { continue };
             let distance = (origin + scene.at.as_dvec3()).distance(camera);
             if distance < SEEN {
-                self.seen.push(Seen { scene, origin, distance });
+                self.seen.push(Seen { scene, origin, cell: planned.cell, distance });
             }
         }
         self.seen.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.scene.id.cmp(&b.scene.id)));
@@ -332,11 +361,12 @@ impl Travellers {
         let start = out.len();
         let pace = travel::PACE / m(1.0) / (self.when.day_minutes.max(0.1) * 60.0 / 24.0);
         let seen = std::mem::take(&mut self.seen);
+        let talking = self.talking.as_ref().map(|(t, at)| (t.party, t.seed, *at));
         for s in &seen {
             if out.len() - start >= BUDGET {
                 break;
             }
-            let mut d = Drawing { cam, clock, pace, out, start, people: &mut self.people, region: s.scene.region };
+            let mut d = Drawing { cam, clock, pace, out, start, people: &mut self.people, region: s.scene.region, carts: &mut self.carts, held: self.held, talking };
             d.scene(s);
         }
         self.seen = seen;
@@ -345,7 +375,121 @@ impl Travellers {
         if self.people.len() > 256 {
             self.people.clear();
         }
+        if self.carts.len() > 64 {
+            self.carts.clear();
+        }
     }
+
+    /// The traveller nearest `feet` within reach to talk with, awake and ashore: which
+    /// party (by its place in `seen`) and which of it.
+    fn in_reach(&self, feet: DVec3, reach: f64) -> Option<(usize, usize)> {
+        let mut best: Option<(f64, usize, usize)> = None;
+        for (i, s) in self.seen.iter().enumerate() {
+            for (k, f) in s.scene.people.iter().enumerate() {
+                if matches!(f.doing, Doing::Asleep | Doing::Rowing | Doing::Portaging | Doing::Hauling) || afloat(&s.scene, f) {
+                    continue;
+                }
+                let d = s.world(f.feet).distance(feet);
+                if d < reach && best.is_none_or(|b| d < b.0) {
+                    best = Some((d, i, k));
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2))
+    }
+
+    /// What the prompt says with a traveller in reach: "E to talk with Wenna".
+    pub fn prompt(&self, feet: DVec3) -> Option<String> {
+        let (i, k) = self.in_reach(feet, TALK_REACH)?;
+        let s = &self.seen[i];
+        Some(format!("E to talk with {}", person_of(&s.scene.people[k], s.scene.region).name))
+    }
+
+    /// Opens a talk with the traveller nearest `feet`, if one is in reach: they stop and
+    /// turn to the player, and say a word. None with nobody near.
+    pub fn talk_with(&mut self, feet: DVec3) -> Option<Talk> {
+        self.talk_within(feet, TALK_REACH)
+    }
+
+    /// As [`Self::talk_with`], with whoever is nearest within `reach`: for a screenshot.
+    pub fn talk_within(&mut self, feet: DVec3, reach: f64) -> Option<Talk> {
+        let (i, k) = self.in_reach(feet, reach)?;
+        let s = &self.seen[i];
+        let f = s.scene.people[k];
+        let person = person_of(&f, s.scene.region);
+        let met = self.talks.get(&f.seed).copied().unwrap_or(0);
+        let names = match self.tables.get(&s.cell) {
+            Some(Table::Ready(_, c) | Table::Making(_, c)) => Some(c.clone()),
+            None => None,
+        };
+        let name_of = |k: Option<usize>| -> Option<String> { names.as_ref()?.trails.names.settlement(k?).map(|p| p.name.clone()) };
+        // Where their journey ends, from where they are, in metres.
+        let ahead = s.scene.to.and_then(|t| names.as_ref()?.trails.settlements.get(t).map(|t| (t.at() - flat(s.scene.at)) / m(1.0)));
+        let days = self.plans.iter().find(|p| p.id() == s.scene.id).and_then(|p| p.journey());
+        let journey = talk::Journey { from: name_of(s.scene.from), to: name_of(s.scene.to), days, ahead };
+        let kind = talk::kind_word(s.scene.kind, f.work);
+        let t = talk::Traveller::new(s.scene.id, f.seed, person.name.clone(), kind, f.who == Who::Child, met, &journey, self.when.hour, self.when.date);
+        *self.talks.entry(f.seed).or_insert(0) += 1;
+        let talk = t.open();
+        self.talking = Some((t, feet));
+        Some(talk)
+    }
+
+    /// Says the `k`th thing in `talk`, a talk with a traveller: false if it was to take
+    /// leave, which ends it.
+    pub fn choose(&mut self, talk: &mut Talk, k: usize) -> bool {
+        let going = match &self.talking {
+            Some((t, _)) => !t.choose(talk, k),
+            None => true,
+        };
+        if going {
+            self.talking = None;
+        }
+        !going
+    }
+
+    /// Ends the talk going on with a traveller, if there is one.
+    pub fn end_talk(&mut self) {
+        self.talking = None;
+    }
+
+    /// Whether the traveller being talked with is still about and near `feet`.
+    pub fn still_talking(&self, feet: DVec3) -> bool {
+        self.talker().is_some_and(|(s, f)| s.world(f.feet).distance(feet) < TALK_LEAVE)
+    }
+
+    /// Where the head of the traveller being talked with is, to look at.
+    pub fn talker_head(&self) -> Option<DVec3> {
+        self.talker().map(|(s, f)| s.world(f.feet) + DVec3::new(0.0, m64(1.45), 0.0))
+    }
+
+    fn talker(&self) -> Option<(&Seen, &Figure)> {
+        let (t, _) = self.talking.as_ref()?;
+        self.seen.iter().filter(|s| s.scene.id == t.party).find_map(|s| Some((s, s.scene.people.iter().find(|f| f.seed == t.seed)?)))
+    }
+}
+
+/// Whether `f` is sat in their party's boat, out on the water.
+fn afloat(scene: &Scene, f: &Figure) -> bool {
+    scene.boats.first().is_some_and(|b| !b.ashore && flat(b.at).distance(flat(f.feet)) < m(2.4) && (b.at.y - f.feet.y).abs() < 0.5)
+}
+
+/// The person a traveller is, as the game makes them from their seed.
+fn person_of(f: &Figure, region: Region) -> Person {
+    let age = match f.who {
+        Who::Child => Age::Child,
+        Who::Adult => Age::Adult,
+        Who::Elder => Age::Elder,
+    };
+    let (trade, wealth) = match (f.who, f.work) {
+        (Who::Child, _) => (Trade::None, 0.35),
+        (_, Work::Settler) => (Trade::Traveller, 0.3),
+        (_, Work::Merchant) => (Trade::Merchant, 0.55),
+        (_, Work::Camper) => (Trade::Traveller, 0.45),
+        (_, Work::Boatman) => (Trade::Merchant, 0.4),
+        (_, Work::Fisher) => (Trade::Fisher, 0.3),
+    };
+    Person::new(f.seed, region, trade, wealth, age)
 }
 
 /// Whether the water is calm enough for the boats to go out under `sky`: not in a gale,
@@ -416,6 +560,21 @@ struct Drawing<'a> {
     start: usize,
     people: &'a mut HashMap<u32, Person>,
     region: Region,
+    carts: &'a mut HashMap<(Region, u32), Vec<cart::Part>>,
+    /// The world is waiting: no one walks on.
+    held: bool,
+    /// Who is being talked with (their party and seed), and where the player is.
+    talking: Option<(u64, u32, DVec3)>,
+}
+
+/// One of a party as they are to be drawn: where their feet are, which way they face, how
+/// they hold themselves and at what, and how they look.
+struct Posed {
+    feet: DVec3,
+    facing: f32,
+    pose: Pose,
+    task: Option<Task>,
+    look: Look,
 }
 
 impl Drawing<'_> {
@@ -443,25 +602,38 @@ impl Drawing<'_> {
                 b.out.last_mut().expect("just drawn").glow = 0.45 + 0.35 * breath;
             }
         }
-        for &(at, heading) in &scene.tents {
-            if self.full() {
-                return;
-            }
-            self.tent(s.world(at), heading, hash2(scene.id as u32, at.x as i32, at.z as i32));
-        }
         for &(at, heading) in &scene.bedrolls {
             if self.full() {
                 return;
             }
             self.bedroll(s.world(at), heading, hash2(scene.id as u32, at.x as i32, 7));
         }
+        // How everyone holds themselves, first: a cart is drawn with its handles where its
+        // puller's hands are. What some sit on or carry is drawn as they are posed.
+        let fire = scene.fire.map(|(at, _)| s.world(at));
+        let mut posed = Vec::with_capacity(scene.people.len());
+        for (k, f) in scene.people.iter().enumerate() {
+            // Sat in the boat, riding the water with it; everyone else is ashore.
+            let boat = scene.boats.first().filter(|_| afloat(scene, f));
+            let bob = boat.map_or(0.0, |b| bob(s.world(b.at), self.clock));
+            let lift = scene.carts.iter().find(|c| c.puller == Some(k)).map(|c| c.lift);
+            let talked = self.talking.filter(|t| t.0 == scene.id && t.1 == f.seed).map(|t| t.2);
+            let at = Around { k, kind: scene.kind, fire, afloat: boat.is_some(), lift, talked };
+            posed.push(self.posed(f, s.world(f.feet) + DVec3::new(0.0, bob, 0.0), &at));
+        }
         for cart in &scene.carts {
             if self.full() {
                 return;
             }
-            let pulled = scene.people.iter().any(|f| f.doing == Doing::Pulling);
             let beast = cart.beast.and_then(|b| scene.beasts.get(b)).map(|b| (beast_look(b), flat(cart.at).distance(flat(b.feet)) / m(1.0)));
-            self.cart(s.world(cart.at), cart, pulled, beast);
+            let hands = cart.puller.and_then(|k| posed.get(k)).map(|p| {
+                let (ahead, up) = hands(&p.look.build, &p.pose);
+                p.feet + DVec3::new(p.facing.cos() as f64, 0.0, p.facing.sin() as f64) * m64(ahead as f64) + DVec3::new(0.0, m64(up as f64), 0.0)
+            });
+            // The wheels turn as the cart goes along, at the pace its puller or beast walks.
+            let rolling = !self.held && (beast.is_some() && cart.puller.is_none() || cart.lift >= 1.0) && scene.people.iter().any(|f| matches!(f.doing, Doing::Pulling | Doing::Leading));
+            let roll = if rolling { -(self.clock * self.pace) / cart::WHEEL } else { 0.0 };
+            self.cart(s.world(cart.at), cart, hands, beast, roll);
         }
         for (k, b) in scene.beasts.iter().enumerate() {
             if self.full() {
@@ -487,14 +659,11 @@ impl Drawing<'_> {
             }
             self.boat(s.world(boat.at), boat, scene.kind);
         }
-        for (k, f) in scene.people.iter().enumerate() {
+        for p in &posed {
             if self.full() {
                 return;
             }
-            // Sat in the boat, riding the water with it; everyone else is ashore.
-            let boat = scene.boats.first().filter(|b| !b.ashore && flat(b.at).distance(flat(f.feet)) < m(2.4) && (b.at.y - f.feet.y).abs() < 0.5);
-            let bob = boat.map_or(0.0, |b| bob(s.world(b.at), self.clock));
-            self.figure(f, s.world(f.feet) + DVec3::new(0.0, bob, 0.0), k, scene.kind, scene.fire.is_some(), boat.is_some());
+            self.person_at(&p.look, p.feet, p.facing, &p.pose, p.task);
         }
     }
 
@@ -563,30 +732,6 @@ impl Drawing<'_> {
         }
     }
 
-    /// A small tent, its ridge along `heading`, in stepped canvas.
-    fn tent(&mut self, at: DVec3, heading: f32, salt: u32) {
-        let canvas = CANVAS[(salt % 3) as usize];
-        let mut b = self.brush(at, heading);
-        // A ridge tent two metres long, a metre high and a metre and a half across at
-        // the foot: its ends filled in steps under the slope, then the two sides laid
-        // over them, leaning in to meet under the ridge pole.
-        let (half, high) = (0.75f32, 1.0f32);
-        for k in 0..4 {
-            let (lo, hi) = (k as f32 * high / 4.0, (k + 1) as f32 * high / 4.0);
-            let wide = 2.0 * half * (1.0 - hi / high) + 0.08;
-            b.block([0.0, (lo + hi) / 2.0, 0.0], [1.96, hi - lo, wide], shade(canvas, 0.82));
-        }
-        let (slope, lean) = ((half * half + high * high).sqrt(), half.atan2(high));
-        for side in [-1.0f32, 1.0] {
-            // A tilt about the length leans the top of a side toward -z for a positive
-            // angle, so each side leans away from its own.
-            b.put([0.0, high / 2.0, side * half / 2.0], [2.0, slope, 0.05], canvas, 0.0, [-side * lean, 0.0]);
-        }
-        b.block([0.0, high + 0.02, 0.0], [2.2, 0.07, 0.07], WOOD);
-        // The way in, dark, at the end toward the fire.
-        b.block([1.0, 0.3, 0.0], [0.04, 0.55, 0.45], [0.04, 0.035, 0.03]);
-    }
-
     /// A bedroll laid out, its foot toward `heading`, rolled up a little at its head.
     fn bedroll(&mut self, at: DVec3, heading: f32, salt: u32) {
         let wool = WOOL[(salt % 3) as usize];
@@ -595,56 +740,41 @@ impl Drawing<'_> {
         b.block([-0.85, 0.12, 0.0], [0.26, 0.2, 0.72], shade(wool, 1.2));
     }
 
-    /// A handcart: a bed on two wheels, its shafts ahead, held up by whoever pulls it or
-    /// let down to the ground; and what it carries. With a beast in its shafts (its look,
-    /// and how far ahead of the cart's middle it is, in metres), longer shafts, set wider,
-    /// reach forward along the beast's flanks to its collar.
-    fn cart(&mut self, at: DVec3, cart: &Cart, pulled: bool, beast: Option<(model::Look, f32)>) {
-        let mut b = self.brush(at, cart.heading);
-        b.block([0.0, 0.62, 0.0], [1.5, 0.12, 1.0], WOOD);
-        for side in [-1.0f32, 1.0] {
-            b.block([0.0, 0.79, 0.48 * side], [1.5, 0.22, 0.06], WOOD_LIGHT);
-            b.block([0.0, 0.38, 0.58 * side], [0.76, 0.76, 0.08], WOOD_DARK);
-            b.block([0.0, 0.38, 0.64 * side], [0.14, 0.14, 0.05], IRON);
-        }
-        b.block([-0.74, 0.79, 0.0], [0.06, 0.22, 1.0], WOOD_LIGHT);
-        b.block([0.0, 0.38, 0.0], [0.1, 0.1, 1.2], WOOD_DARK);
-        // The shafts: up at the puller's hands, or resting on the ground.
-        match beast {
-            Some((l, ahead)) => {
-                // From the cart's front to the beast's collar, up its flanks.
-                let (x0, x1) = (0.72f32, ahead + l.length * 0.4);
-                let (y0, y1) = (0.72f32, l.leg + l.depth * 0.6);
-                let long = x1 - x0;
-                let rise = (y1 - y0).atan2(long);
-                for side in [-1.0f32, 1.0] {
-                    let z = (l.width * 0.5 + 0.07).max(0.32) * side;
-                    b.put([(x0 + x1) / 2.0, (y0 + y1) / 2.0, z], [(long * long + (y1 - y0).powi(2)).sqrt(), 0.07, 0.07], WOOD, 0.0, [0.0, rise]);
-                }
+    /// A handcart, the settlements' own (`cart`), standing at `at` the way `cart.heading`
+    /// has it, what it carries in it. With its handle bar in someone's `hands` (where they
+    /// are in the world) it is tipped back on its wheels to bring the bar to them, and turned
+    /// to follow them; without, it rests on its wheels and the legs under its handles. With
+    /// a beast in its shafts (its look, and how far ahead of the cart's middle it is, in
+    /// metres), long shafts in place of the handles reach forward along the beast's flanks
+    /// to its collar. Its wheels are turned `roll` radians.
+    fn cart(&mut self, at: DVec3, cart: &Cart, hands: Option<DVec3>, beast: Option<(model::Look, f32)>, roll: f32) {
+        let region = self.region;
+        let parts = self.carts.entry((region, cart.load)).or_insert_with(|| cart::build(region, cart.load)).clone();
+        let (mut middle, mut heading, mut tip) = (at, cart.heading, 0.0);
+        if let Some(h) = hands.filter(|_| beast.is_none()) {
+            let to = DVec2::new(h.x - at.x, h.z - at.z);
+            if to.length() > 0.2 {
+                heading = to.y.atan2(to.x) as f32;
             }
-            None => {
-                let (rise, mid) = if pulled { (0.17f32, 0.74) } else { (-0.43f32, 0.36) };
-                for side in [-1.0f32, 1.0] {
-                    b.put([1.33, mid, 0.32 * side], [1.25, 0.07, 0.07], WOOD, 0.0, [0.0, rise]);
-                }
-            }
+            let (t, ahead) = cart::tipped_for(((h.y - at.y) / m64(1.0)) as f32);
+            let way = DVec2::from_angle(heading as f64) * m64(ahead as f64);
+            (middle, tip) = (DVec3::new(h.x - way.x, at.y, h.z - way.y), t.max(0.0));
         }
-        // The load: a covered bundle, or sacks and a barrel or two.
-        let h = cart.load;
-        if unit(h) < 0.35 {
-            b.block([-0.05, 0.86, 0.0], [1.3, 0.36, 0.86], CANVAS[(h % 3) as usize]);
-            b.block([-0.05, 1.05, 0.0], [1.34, 0.03, 0.04], WOOD_DARK);
-        } else {
-            let n = 2 + (h >> 4) % 3;
-            for k in 0..n {
-                let x = -0.5 + k as f32 * 0.45;
-                let z = if k % 2 == 0 { -0.2 } else { 0.22 };
-                if (h >> (8 + k)) & 1 == 0 {
-                    b.block([x, 0.93, z], [0.44, 0.5, 0.44], shade(WOOD_LIGHT, 0.8));
-                    b.block([x, 0.93, z], [0.46, 0.06, 0.46], IRON);
-                } else {
-                    b.put([x, 0.86, z], [0.5, 0.34, 0.4], shade(SACK, 0.9 + 0.2 * unit(h.rotate_left(k))), 0.3 * k as f32, [0.0; 2]);
-                }
+        let mut b = self.brush(middle, heading);
+        for p in parts.iter().filter(|p| beast.is_none() || !p.handles) {
+            let (mid, pitch) = cart::placed(p, tip, roll);
+            b.put(mid.to_array(), p.size.to_array(), p.color, 0.0, [0.0, pitch]);
+        }
+        if let Some((l, ahead)) = beast {
+            // From the front of the bed to the beast's collar, up its flanks.
+            let wood = parts.iter().find(|p| p.handles).map_or(WOOD, |p| p.color);
+            let (x0, x1) = (cart::FRONT, ahead + l.length * 0.4);
+            let (y0, y1) = (0.55f32, l.leg + l.depth * 0.6);
+            let long = x1 - x0;
+            let rise = (y1 - y0).atan2(long);
+            for side in [-1.0f32, 1.0] {
+                let z = (l.width * 0.5 + 0.07).max(0.32) * side;
+                b.put([(x0 + x1) / 2.0, (y0 + y1) / 2.0, z], [(long * long + (y1 - y0).powi(2)).sqrt(), 0.08, 0.08], wood, 0.0, [0.0, rise]);
             }
         }
     }
@@ -750,28 +880,22 @@ impl Drawing<'_> {
     /// The person a figure is, made the first time they are drawn.
     fn person(&mut self, f: &Figure) -> &Person {
         let region = self.region;
-        self.people.entry(f.seed).or_insert_with(|| {
-            let age = match f.who {
-                Who::Child => Age::Child,
-                Who::Adult => Age::Adult,
-                Who::Elder => Age::Elder,
-            };
-            let (trade, wealth) = match (f.who, f.work) {
-                (Who::Child, _) => (Trade::None, 0.35),
-                (_, Work::Settler) => (Trade::Traveller, 0.3),
-                (_, Work::Merchant) => (Trade::Merchant, 0.55),
-                (_, Work::Camper) => (Trade::Traveller, 0.45),
-                (_, Work::Boatman) => (Trade::Merchant, 0.4),
-                (_, Work::Fisher) => (Trade::Fisher, 0.3),
-            };
-            Person::new(f.seed, region, trade, wealth, age)
-        })
+        self.people.entry(f.seed).or_insert_with(|| person_of(f, region))
     }
 
-    /// Draws one of a party at `feet`, the `k`th of them; `by_fire` when they are in camp,
-    /// `afloat` when they are in a boat.
-    fn figure(&mut self, f: &Figure, feet: DVec3, k: usize, kind: Kind, by_fire: bool, afloat: bool) {
-        let (clock, pace) = (self.clock, self.pace);
+    /// Draws one of a party at `feet`, as `at` has them.
+    #[cfg(test)]
+    fn figure(&mut self, f: &Figure, feet: DVec3, at: &Around) {
+        let p = self.posed(f, feet, at);
+        self.person_at(&p.look, p.feet, p.facing, &p.pose, p.task);
+    }
+
+    /// How one of a party is posed with their soles at `feet`, as `at` has them, drawing
+    /// what they sit on or carry as it goes.
+    fn posed(&mut self, f: &Figure, feet: DVec3, at: &Around) -> Posed {
+        let (clock, k, afloat) = (self.clock, at.k, at.afloat);
+        // While the world waits for a talk, no one walks on.
+        let pace = if self.held { 0.0 } else { self.pace };
         let phase = unit(f.seed) * 2.0;
         let look = self.person(f).look;
         let build = look.build;
@@ -782,20 +906,51 @@ impl Drawing<'_> {
         // A step is about two thirds of a metre; children take shorter ones.
         let step = if f.who == Who::Child { 0.5 } else { 0.68 };
         let face = facing;
-        let walking = move || gait(Doing::Walking, face, clock * pace / step + phase, pace);
+        let walking = move || if pace > 0.0 { gait(Doing::Walking, face, clock * pace / step + phase, pace) } else { gait(Doing::Standing, face, 0.0, 0.0) };
+        let fire = at.fire.filter(|_| !afloat);
+        let by_fire = at.fire.is_some();
+        // Whoever is being talked with turns to the player: those at a cart's handles or a
+        // beast's head only their head, those sat down in their seat, and anyone else
+        // stands and talks (#212).
+        let mut head = None;
+        if let Some(listener) = at.talked.filter(|_| !afloat) {
+            let to = DVec2::new(listener.x - feet.x, listener.z - feet.z);
+            let toward = to.y.atan2(to.x) as f32;
+            match f.doing {
+                Doing::Pulling | Doing::Leading => head = Some(-wrap(toward - facing).clamp(-1.1, 1.1)),
+                Doing::Sitting => facing = toward,
+                _ => {
+                    let pose = character::task_pose(Task::Talk, &build, clock, offset);
+                    return Posed { feet, facing: toward, pose, task: Some(Task::Talk), look: Look { carried: Task::Talk.carried(look.carried), ..look } };
+                }
+            }
+        }
+        // Someone by the fire stirs now and then, unless they are being talked with.
+        let stir = |asleep: bool, standing: bool| if at.talked.is_some() || fire.is_none() { None } else { stirring(f.seed, clock, asleep, standing) };
         let (pose, task, look) = match f.doing {
             Doing::Walking => (walking(), None, look),
             Doing::Pulling => {
-                // Between the shafts, a hand on each at the hip, leaning into the pull.
-                let mut pose = walking();
-                (pose.arm, pose.fore) = ([0.28; 2], [-0.4; 2]);
-                pose.lean += 0.14;
+                // The handle bar held behind them in both hands at the hips, leaning into
+                // it as they go (#212); stood with it while the party waits, and crouched to
+                // it as it is let down onto its legs or taken up again.
+                let lift = at.lift.unwrap_or(1.0);
+                let moving = pace > 0.0 && lift >= 1.0;
+                let mut pose = if moving { walking() } else { gait(Doing::Standing, facing, 0.0, 0.0) };
+                (pose.arm, pose.fore) = (HOLD.0, HOLD.1);
+                pose.lean += if moving { 0.14 } else { 0.05 };
+                if lift < 1.0 {
+                    let drop = (1.0 - lift) * (hands(&build, &pose).1 - cart::BAR.1).max(0.0);
+                    pose.lift -= m(drop) / build.scale;
+                    pose = character::planted(&pose);
+                }
+                pose.head = head.unwrap_or(pose.head);
                 (pose, None, Look { carried: Carried::None, ..look })
             }
             Doing::Leading => {
                 // At the beast's head, the near hand out on its halter.
                 let mut pose = walking();
                 (pose.arm[0], pose.fore[0]) = (-0.55, -0.45);
+                pose.head = head.unwrap_or(pose.head);
                 (pose, None, look)
             }
             Doing::Laden => {
@@ -830,9 +985,18 @@ impl Drawing<'_> {
                 (pose, None, Look { carried: Carried::None, ..look })
             }
             Doing::Standing => {
-                // Those standing about a camp talk among themselves.
+                // Those standing about a camp talk among themselves, and now and then go
+                // to poke the fire, stretch, or walk a few steps out and back (#212).
                 let task = if by_fire && k % 2 == 1 { Task::Talk } else { Task::Stand };
-                (character::task_pose(task, &build, clock, offset), Some(task), look)
+                let rest = character::task_pose(task, &build, clock, offset);
+                match (stir(false, true), fire) {
+                    (Some((s, into)), Some(fire)) => {
+                        let (at_feet, at_facing, pose, t) = self.stir_by_fire(s, into, f.seed, feet, 0.0, facing, fire, &build, None, rest, offset);
+                        (feet, facing) = (at_feet, at_facing);
+                        (pose, t, Look { carried: t.map_or(look.carried, |t| t.carried(look.carried)), ..look })
+                    }
+                    _ => (rest, Some(task), look),
+                }
             }
             // In a boat, on its thwart, as the player sits in one.
             Doing::Sitting | Doing::Fishing | Doing::Rowing if afloat => {
@@ -852,14 +1016,20 @@ impl Drawing<'_> {
                     _ => (gait(Doing::Sitting, facing, 0.0, 0.0), Some(Task::Sit), Look { carried: Task::Sit.carried(look.carried), ..look }),
                 }
             }
-            // About a fire: some on a log or a stool, some on the ground.
-            Doing::Sitting if by_fire && !(kind == Kind::Settlers && k % 2 == 1) => {
+            // About a fire: some on a log or a stool, some on the ground; and now and then
+            // up to poke the fire, or stretching, or leant forward where they sit (#212).
+            Doing::Sitting if by_fire && !(at.kind == Kind::Settlers && k % 2 == 1) => {
                 self.seat(feet, facing, f.seed);
                 // A stool is lower than a bench: the knees up a little, the shins
                 // straight down, so the tallest keep their feet on the ground.
-                let mut pose = character::task_pose(Task::Sit, &build, clock, offset);
-                (pose.leg, pose.shin) = ([-1.72; 2], [1.72; 2]);
-                (pose, Some(Task::Sit), Look { carried: Task::Sit.carried(look.carried), ..look })
+                let mut rest = character::task_pose(Task::Sit, &build, clock, offset);
+                (rest.leg, rest.shin) = ([-1.72; 2], [1.72; 2]);
+                let mut task = Some(Task::Sit);
+                let mut pose = rest;
+                if let (Some((s, into)), Some(fire)) = (stir(false, false), fire) {
+                    (feet, facing, pose, task) = self.stir_by_fire(s, into, f.seed, feet, 0.0, facing, fire, &build, Some(Task::Sit), rest, offset);
+                }
+                (pose, task, Look { carried: Task::Sit.carried(look.carried), ..look })
             }
             Doing::Sitting => {
                 // On a blanket folded on the ground, so a long coat or skirt lies on it
@@ -868,14 +1038,20 @@ impl Drawing<'_> {
                 // them, sat up; a bow and quiver laid down, not leant back on.
                 let mut b = self.brush(feet, facing);
                 b.block([-0.05, BLANKET as f32 / 2.0, 0.0], [0.62, BLANKET as f32, 0.58], WOOL[(f.seed % 3) as usize]);
+                let seat = feet;
                 feet += DVec3::new(0.0, m64(BLANKET), 0.0);
-                let mut pose = character::task_pose(Task::SitLow, &build, clock, offset);
-                (pose.leg, pose.shin, pose.lean) = ([-1.62, -1.8], [0.0, 0.35], 0.04);
+                let mut rest = character::task_pose(Task::SitLow, &build, clock, offset);
+                (rest.leg, rest.shin, rest.lean) = ([-1.62, -1.8], [0.0, 0.35], 0.04);
                 let carried = match Task::SitLow.carried(look.carried) {
                     Carried::Bow => Carried::None,
                     c => c,
                 };
-                (pose, Some(Task::SitLow), Look { carried, ..look })
+                let (mut pose, mut task) = (rest, Some(Task::SitLow));
+                if let (Some((s, into)), Some(fire)) = (stir(false, false), fire) {
+                    // Up off the blanket, they stand on the ground.
+                    (feet, facing, pose, task) = self.stir_by_fire(s, into, f.seed, seat, m64(BLANKET), facing, fire, &build, Some(Task::SitLow), rest, offset);
+                }
+                (pose, task, Look { carried, ..look })
             }
             Doing::Sketching => {
                 self.seat(feet, facing, f.seed);
@@ -884,15 +1060,131 @@ impl Drawing<'_> {
             // Stood on the bank, the rod held out over the water.
             Doing::Fishing => (character::task_pose(Task::Fish, &build, clock, offset), Some(Task::Fish), Look { carried: Task::Fish.carried(look.carried), ..look }),
             // On their back on the bedroll, feet toward its foot: their back on its top and
-            // their head down on the rolled end, as the figures lie a cell up off a bed.
+            // their head on the rolled end. Now and then they turn half over, stretch, or
+            // sit up a while and lie back down (#212).
             Doing::Asleep => {
                 feet += DVec3::new(0.0, m64(SLEEPER), 0.0);
-                (character::task_pose(Task::Lie, &build, clock, offset), Some(Task::Lie), Look { carried: Task::Lie.carried(look.carried), ..look })
+                let lying = character::task_pose(Task::Lie, &build, clock, offset);
+                let pose = match stir(true, false) {
+                    Some((Stir::SitUp, into)) => {
+                        // From lying to sat up with the legs out along the bedroll and back,
+                        // as the settlements' people get into bed.
+                        let u = 1.0 - (1.0 - SAT_UP) * envelope(into, stir_length(Stir::SitUp), 3.5);
+                        let stood = character::task_pose(Task::Stand, &build, clock, offset);
+                        let (at_feet, pose) = character::into_bed(&build, feet, facing, u, &stood, &lying);
+                        feet = at_feet;
+                        pose
+                    }
+                    Some((s, into)) => {
+                        let mut to = lying;
+                        if s == Stir::Stretch {
+                            (to.arm, to.fore) = ([-2.95, -2.9], [-0.1; 2]);
+                        } else {
+                            // Half over: the head turned aside, the knee on that side drawn
+                            // up and the other arm across them.
+                            let side = (f.seed >> 3 & 1) as usize;
+                            to.head = if side == 0 { 0.9 } else { -0.9 };
+                            (to.leg[side], to.shin[side]) = (-0.85, 1.35);
+                            (to.arm[1 - side], to.fore[1 - side]) = (-1.2, -1.3);
+                        }
+                        lying.toward(&to, envelope(into, stir_length(s), 2.0))
+                    }
+                    None => lying,
+                };
+                (pose, Some(Task::Lie), Look { carried: Task::Lie.carried(look.carried), ..look })
             }
             // Only boatmen row.
             Doing::Rowing => (character::task_pose(Task::Stand, &build, clock, offset), Some(Task::Stand), look),
         };
-        self.person_at(&look, feet, facing, &pose, task);
+        Posed { feet, facing, pose, task, look }
+    }
+
+    /// Someone by the fire at `fire`, from `home` (where they sit, at `seat`, `cushion` up
+    /// off the ground on what they sit on, or else stand), facing `facing`, `into` seconds through `stir`, their pose at their ease `rest`:
+    /// where their feet are, the way they face, their pose and what they are at. Up to the
+    /// fire to poke it with a stick, or a few steps out from it and back, they stand up out
+    /// of their seat and sit back down in it as the settlements' people do.
+    #[allow(clippy::too_many_arguments)]
+    fn stir_by_fire(&mut self, stir: Stir, into: f32, seed: u32, home: DVec3, cushion: f64, facing: f32, fire: DVec3, build: &Build, seat: Option<Task>, rest: Pose, offset: f32) -> (DVec3, f32, Pose, Option<Task>) {
+        let clock = self.clock;
+        let length = stir_length(stir);
+        let rest_task = seat.or(Some(Task::Stand));
+        match stir {
+            Stir::Stretch | Stir::Shift | Stir::SitUp => {
+                let mut to = rest;
+                if stir == Stir::Stretch {
+                    // Both arms up over the head, leaning back a little.
+                    (to.arm, to.fore, to.lean, to.head) = ([-2.9, -2.8], [-0.15; 2], rest.lean - 0.12, 0.0);
+                } else {
+                    // Leant forward, the forearms on the knees.
+                    (to.arm, to.fore, to.lean) = ([-0.55; 2], [-1.15; 2], rest.lean + 0.3);
+                }
+                (home + DVec3::new(0.0, cushion, 0.0), facing, rest.toward(&to, envelope(into, length, 1.2)), rest_task)
+            }
+            Stir::Poke | Stir::Wander => {
+                let stand = character::task_pose(Task::Stand, build, clock, offset);
+                // Stood up before the seat: as the settlements' people stand up from one.
+                let before = |sat: f32| home + seat.map_or(DVec3::ZERO, |t| character::before_seat(t, build, facing, sat)) + DVec3::new(0.0, cushion * sat as f64, 0.0);
+                let up = before(0.0);
+                let to_fire = DVec2::new(fire.x - up.x, fire.z - up.z);
+                let near = to_fire.length();
+                // To the fire's edge, or a few steps out from it the way they sat, a little
+                // aside.
+                let there = if stir == Stir::Poke {
+                    let go = (near - m64(0.75)).max(0.0) / near.max(1e-6);
+                    up + DVec3::new(to_fire.x * go, (fire.y - up.y) * go, to_fire.y * go)
+                } else {
+                    let out = DVec2::from_angle(facing as f64 + std::f64::consts::PI + (unit(seed.rotate_left(23)) as f64 - 0.5) * 1.4) * m64(1.6);
+                    up + DVec3::new(out.x, 0.0, out.y)
+                };
+                let way = DVec2::new(there.x - up.x, there.z - up.z);
+                let (out, back) = (way.y.atan2(way.x) as f32, (-way.y).atan2(-way.x) as f32);
+                let walked = way.length() as f32 / m(1.0);
+                // Getting up, walking there, being there, walking back and sitting down.
+                let (rise, walk) = (if seat.is_some() { 1.2 } else { 0.3 }, 2.5);
+                let (arrive, leave) = (rise + walk, length - walk - rise);
+                let stride = |t: f32, face: f32| gait(Doing::Walking, face, t * walked / walk / 0.68, (walked / walk).max(0.4));
+                if into < rise {
+                    let e = envelope(into, 2.0 * rise, rise);
+                    let sat = seat.map_or(0.0, |_| 1.0 - e);
+                    let pose = if seat.is_some() { character::planted(&rest.toward(&stand, e)) } else { stand };
+                    (before(sat), facing, pose, if seat.is_some() && sat > 0.5 { seat } else { Some(Task::Stand) })
+                } else if into < arrive {
+                    let t = (into - rise) / walk;
+                    (up.lerp(there, t as f64), out, stride(t, out), None)
+                } else if into < leave {
+                    if stir == Stir::Poke {
+                        // Bent to the fire, a stick in hand stirring the embers.
+                        let pose = character::task_pose(Task::Tend, build, clock, offset);
+                        let (ahead, high) = hands(build, &pose);
+                        let hand = there + DVec3::new(out.cos() as f64, 0.0, out.sin() as f64) * m64(ahead as f64) + DVec3::new(0.0, m64(high as f64), 0.0);
+                        let tip = fire + DVec3::new(0.0, m64(0.12), 0.0);
+                        let d = (tip - hand) / m64(1.0);
+                        let (flat_d, long) = (d.x.hypot(d.z) as f32, d.length() as f32);
+                        let pitch = (d.y as f32).atan2(flat_d);
+                        let mut b = self.brush(hand, (d.z as f32).atan2(d.x as f32));
+                        b.put([long * 0.5 * pitch.cos(), long * 0.5 * pitch.sin(), 0.0], [long, 0.035, 0.035], WOOD_DARK, 0.0, [0.0, pitch]);
+                        (there, out, pose, Some(Task::Tend))
+                    } else {
+                        // A look about.
+                        let mut pose = stand;
+                        pose.head = (clock * 0.7 + offset * 6.0).sin() * 0.9;
+                        (there, out, pose, Some(Task::Stand))
+                    }
+                } else if into < leave + walk {
+                    let t = (into - leave) / walk;
+                    (there.lerp(up, t as f64), back, stride(t, back), None)
+                } else {
+                    // Turned back the way they faced, and sat down again.
+                    let s = ((into - leave - walk) / rise).clamp(0.0, 1.0);
+                    let face = back + wrap(facing - back) * (s / 0.4).min(1.0);
+                    let e = envelope(length - into, 2.0 * rise, rise);
+                    let sat = seat.map_or(0.0, |_| 1.0 - e);
+                    let pose = if seat.is_some() { character::planted(&rest.toward(&stand, e)) } else { stand };
+                    (before(sat), face, pose, if seat.is_some() && sat > 0.5 { seat } else { Some(Task::Stand) })
+                }
+            }
+        }
     }
 
     /// Draws someone as near or as far as they are: whole within `character::NEAR`, in a
@@ -938,6 +1230,107 @@ const BOAT_SEAT: f64 = 0.43;
 const SLEEPER: f64 = 0.21;
 /// How thick the blanket is, folded over, that someone sits on on the ground, metres.
 const BLANKET: f64 = 0.12;
+
+/// How far up from lying a sleeper sits up on their bedroll: as far as [`character::into_bed`]
+/// has someone sat on a bed with their legs out along it.
+const SAT_UP: f32 = 0.65;
+/// The arms of someone pulling a handcart, at the shoulders and the elbows: back and down,
+/// the hands on the handle bar behind the hips (#212).
+const HOLD: ([f32; 2], [f32; 2]) = ([0.55; 2], [-0.15; 2]);
+
+/// Who one of a party is among them, for how they are posed: the `k`th of a party of
+/// `kind`, by their `fire` (where it burns, in the world) if they are in camp, `afloat` in
+/// their boat; at a cart's handles, `lift` of the way up; and `talked` with by the player
+/// standing there.
+struct Around {
+    k: usize,
+    kind: Kind,
+    fire: Option<DVec3>,
+    afloat: bool,
+    lift: Option<f32>,
+    talked: Option<DVec3>,
+}
+
+/// Where the hands are, the middle of the two, from the feet of someone of `build` in
+/// `pose`: how far ahead and how far up, in metres. As the figures are built (`character`):
+/// the shoulders hung from the hips' lean, and the arm two and a half cells to the elbow
+/// and as far again to the middle of the hand.
+fn hands(build: &Build, pose: &Pose) -> (f32, f32) {
+    let cell = 1.76 / 18.0 * build.scale;
+    let lean = pose.lean + build.stoop;
+    let (sy, sz) = (9.0 + 4.5 * lean.cos(), 4.5 * lean.sin());
+    let (mut ahead, mut up) = (0.0, 0.0);
+    for k in 0..2 {
+        let (a, f) = (pose.arm[k], pose.arm[k] + pose.fore[k]);
+        ahead += 0.5 * (sz - 2.5 * a.sin() - 2.5 * f.sin());
+        up += 0.5 * (sy - 2.5 * a.cos() - 2.5 * f.cos());
+    }
+    (ahead * cell, up * cell + pose.lift * build.scale / m(1.0))
+}
+
+/// An angle brought into -pi to pi.
+fn wrap(a: f32) -> f32 {
+    let pi = std::f32::consts::PI;
+    (a + pi).rem_euclid(2.0 * pi) - pi
+}
+
+/// What someone at their ease in camp is about now and then, between sitting, standing or
+/// lying still (#212): no one sits or sleeps the whole night through like a stone.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stir {
+    /// Asleep: turned half over, a knee drawn up and an arm across them, the head to one
+    /// side; or by day, shifting where they sit.
+    Shift,
+    /// Arms up over the head, stretching.
+    Stretch,
+    /// Asleep: sat up on the bedroll a while, legs out along it, then lain back down.
+    SitUp,
+    /// Up from their place to the fire, to poke it with a stick, and back.
+    Poke,
+    /// A few steps out from the fire, a look about, and back.
+    Wander,
+}
+
+/// How long each lasts, in seconds.
+fn stir_length(s: Stir) -> f32 {
+    match s {
+        Stir::Shift => 14.0,
+        Stir::Stretch => 6.0,
+        Stir::SitUp => 18.0,
+        Stir::Poke => 16.0,
+        Stir::Wander => 15.0,
+    }
+}
+
+/// What someone of `seed` is stirring at, at `clock` seconds, if anything, and how far
+/// into it they are, in seconds: one stir to each spell of a minute or so, at its own
+/// point of the spell, the rest of it still.
+fn stirring(seed: u32, clock: f32, asleep: bool, standing: bool) -> Option<(Stir, f32)> {
+    let spell = 40.0 + 45.0 * unit(seed.rotate_left(11));
+    let t = clock + unit(seed.rotate_left(17)) * spell;
+    let n = (t / spell).floor();
+    let into = t - n * spell;
+    let roll = unit(hash2(seed, n as i32, 0x5717));
+    let stir = match (asleep, standing) {
+        (true, _) if roll < 0.45 => Stir::Shift,
+        (true, _) if roll < 0.7 => Stir::Stretch,
+        (true, _) => Stir::SitUp,
+        (false, true) if roll < 0.4 => Stir::Wander,
+        (false, true) if roll < 0.7 => Stir::Stretch,
+        (false, true) => Stir::Poke,
+        (false, false) if roll < 0.45 => Stir::Poke,
+        (false, false) if roll < 0.75 => Stir::Stretch,
+        (false, false) => Stir::Shift,
+    };
+    (into < stir_length(stir)).then_some((stir, into))
+}
+
+/// How far into a stir of `length` seconds, `into` it, its pose has come: in over the first
+/// `ramp` seconds and out over the last.
+fn envelope(into: f32, length: f32, ramp: f32) -> f32 {
+    let x = (into / ramp).min((length - into) / ramp).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
 
 /// Who a beast is, from its seed: an ox, or a jenny of a donkey, as the herds' are made.
 fn beast_look(b: &Beast) -> model::Look {
@@ -1034,11 +1427,15 @@ pub fn listing(world: &GameWorld, at: DVec3, when: When, calm: bool, kind: Optio
             let drawn = s.beasts.first().map_or(String::new(), |b| format!(", with {}", b.kind.word()));
             let what = format!("{}{}{drawn}{route}", s.kind.word(), if many > 2 { format!(", {many} of them") } else { String::new() });
             let p = origin + s.at.as_dvec3();
-            // Where to stand to see them: on the trail by a camp, looking across it at the
-            // fire with the tents beyond; ahead of walkers on the road, as they come on;
+            // Where to stand to see them: by a camp, on the side of the fire away from the
+            // road and the carts, looking across it at them; ahead of walkers on the road, as they come on;
             // abreast of a boat under way, on the bank if it is near; at the foot of the
             // nearest quay for a boat tied up.
-            let beyond = s.tents.first().or(s.bedrolls.first()).map(|t| flat(t.0));
+            let beyond = match (s.fire, s.carts.first(), s.bedrolls.first()) {
+                (Some((fire, _)), Some(cart), _) => Some(flat(fire) * 2.0 - flat(cart.at)),
+                (_, _, Some(bed)) => Some(flat(bed.0)),
+                _ => None,
+            };
             let stand = match (s.kind, s.fire, beyond) {
                 (Kind::RiverBoat | Kind::FishingBoat, _, _) => match s.boats.iter().find(|b| b.moving && !b.ashore) {
                     Some(b) => (flat(b.at) + Vec2::from_angle(b.heading + 1.57) * m(12.0)).as_dvec2() + DVec2::new(origin.x, origin.z),
@@ -1055,9 +1452,9 @@ pub fn listing(world: &GameWorld, at: DVec3, when: When, calm: bool, kind: Optio
                         quay_stand(q, origin).0
                     }
                 },
-                (_, Some((fire, _)), Some(tent)) => {
-                    let out = (tent - flat(fire)).normalize_or(Vec2::X);
-                    (flat(fire) - out * m(8.0)).as_dvec2() + DVec2::new(origin.x, origin.z)
+                (_, Some((fire, _)), Some(beyond)) => {
+                    let out = (beyond - flat(fire)).normalize_or(Vec2::X);
+                    (flat(fire) + out * m(7.0)).as_dvec2() + DVec2::new(origin.x, origin.z)
                 }
                 _ => {
                     let lead = s.people.first().map_or(0.0, |f| f.facing);
@@ -1150,7 +1547,7 @@ mod tests {
     #[test]
     fn every_traveller_keeps_to_its_boxes_and_out_of_the_ground() {
         let cam = DVec3::new(30.0, 12.0, -20.0);
-        let mut people = HashMap::new();
+        let (mut people, mut carts) = (HashMap::new(), HashMap::new());
         let all = [
             Doing::Walking,
             Doing::Pulling,
@@ -1172,11 +1569,13 @@ mod tests {
                     if afloat && !matches!(doing, Doing::Sitting | Doing::Fishing | Doing::Rowing) {
                         continue;
                     }
-                    for clock in [0.0, 0.7, 1.9, 3.3] {
+                    // Through the stirs of someone by a fire as well (#212).
+                    for clock in [0.0, 0.7, 1.9, 3.3, 11.0, 23.0, 37.0, 52.0, 71.0, 90.0] {
                         let mut out = Vec::new();
-                        let mut d = Drawing { cam, clock, pace: 1.3, out: &mut out, start: 0, people: &mut people, region: Region::Temperate };
+                        let mut d = Drawing { cam, clock, pace: 1.3, out: &mut out, start: 0, people: &mut people, region: Region::Temperate, carts: &mut carts, held: false, talking: None };
                         let f = figure(seed.wrapping_mul(0x9e37_79b9), doing);
-                        d.figure(&f, DVec3::ZERO, seed as usize, kind, by_fire, afloat);
+                        let fire = by_fire.then_some(DVec3::new(m64(1.8), 0.0, 0.0));
+                        d.figure(&f, DVec3::ZERO, &Around { k: seed as usize, kind, fire, afloat, lift: None, talked: None });
                         most = most.max(out.len());
                         // Into a boat no deeper than its thwart; on land, nowhere into the
                         // ground, but for a toe's last sliver as the foot rolls in a stride.
@@ -1195,7 +1594,7 @@ mod tests {
     }
 
     /// A party of settlers as big as they come, close to: eight of them, two carts each
-    /// drawn by an ox, on the road, and in camp at night with their tents and bedrolls.
+    /// drawn by an ox, on the road, and in camp at night with their bedrolls.
     fn biggest_party(camp: bool) -> Scene {
         let doing = |k: usize| match (camp, k) {
             (true, _) => if k % 3 == 1 { Doing::Standing } else { Doing::Sitting },
@@ -1204,7 +1603,7 @@ mod tests {
         };
         let people = (0..8).map(|k| Figure { feet: Vec3::new(k as f32 * m(1.5), 0.0, 0.0), ..figure(k as u32 * 77, doing(k)) }).collect();
         let beasts = (0..2).map(|k| Beast { kind: worldgen::fauna::Kind::Ox, seed: k, feet: Vec3::new(k as f32 * m(6.0), 0.0, m(1.0)), facing: 0.0, walking: !camp, grazing: false }).collect();
-        let carts = (0..2).map(|k| Cart { at: Vec3::new(k as f32 * m(6.0) - m(2.0), 0.0, m(1.0)), heading: 0.0, load: k * 31, beast: (!camp).then_some(k as usize) }).collect();
+        let carts = (0..2).map(|k| Cart { at: Vec3::new(k as f32 * m(6.0) - m(2.0), 0.0, m(1.0)), heading: 0.0, load: k * 31, beast: (!camp).then_some(k as usize), puller: None, lift: 0.0 }).collect();
         Scene {
             id: 2,
             kind: Kind::Settlers,
@@ -1213,8 +1612,7 @@ mod tests {
             to: None,
             people,
             fire: camp.then_some((Vec3::new(0.0, 0.0, m(3.0)), Fire::Lit)),
-            tents: if camp { vec![(Vec3::new(0.0, 0.0, m(6.0)), 0.0), (Vec3::new(m(3.0), 0.0, m(6.0)), 0.0)] } else { Vec::new() },
-            bedrolls: Vec::new(),
+            bedrolls: if camp { (0..8).map(|k| (Vec3::new(k as f32 * m(1.5), 0.0, m(-1.0)), 0.0)).collect() } else { Vec::new() },
             carts,
             beasts,
             boats: Vec::new(),
@@ -1227,11 +1625,11 @@ mod tests {
 
     #[test]
     fn the_biggest_party_close_to_is_drawn_within_the_budget() {
-        let mut people = HashMap::new();
+        let (mut people, mut carts) = (HashMap::new(), HashMap::new());
         for camp in [false, true] {
-            let seen = Seen { scene: biggest_party(camp), origin: DVec3::ZERO, distance: 0.0 };
+            let seen = Seen { scene: biggest_party(camp), origin: DVec3::ZERO, cell: (0, 0), distance: 0.0 };
             let mut out = Vec::new();
-            let mut d = Drawing { cam: DVec3::new(m64(4.0), m64(1.7), m64(-4.0)), clock: 1.1, pace: 1.3, out: &mut out, start: 0, people: &mut people, region: Region::Temperate };
+            let mut d = Drawing { cam: DVec3::new(m64(4.0), m64(1.7), m64(-4.0)), clock: 1.1, pace: 1.3, out: &mut out, start: 0, people: &mut people, region: Region::Temperate, carts: &mut carts, held: false, talking: None };
             d.scene(&seen);
             println!("the biggest party {}: {} boxes", if camp { "in camp" } else { "on the road" }, out.len());
             assert!(out.len() < BUDGET, "{} boxes for one party, of {BUDGET}", out.len());

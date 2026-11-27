@@ -362,7 +362,7 @@ fn cell(seed: u32, at: (i32, i32), o: &Options, backwards: bool) -> (u64, Vec<St
                     let Some(scene) = plan.at(hour, day as f32 / 24.0 % 1.0, water) else { continue };
                     out.extend(scene.at.to_array());
                     out.extend(scene.people.iter().flat_map(|f| f.feet.to_array().into_iter().chain([f.facing])));
-                    out.push((scene.carts.len() + scene.beasts.len() + scene.boats.len() + scene.tents.len()) as f32);
+                    out.push((scene.carts.len() + scene.beasts.len() + scene.boats.len() + scene.bedrolls.len()) as f32);
                 }
             }
         }

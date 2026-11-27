@@ -11,7 +11,7 @@
 //! quick sum the game can do every frame.
 //!
 //! - A lone camper stops a week by one of the long stretches of trail, about one to each
-//!   stretch, with a bedroll or a small tent and a fire: fishing if there is water by, or
+//!   stretch, with a bedroll and a fire: fishing if there is water by, or
 //!   sketching, and asleep at night. The next week they are gone, and someone else may be
 //!   by another stretch.
 //! - Settlers, five to eight with a handcart or two, walk the trails from one settlement to
@@ -274,6 +274,11 @@ pub struct Cart {
     /// The beast in its shafts drawing it, by index in [`Scene::beasts`]; None for a cart
     /// pulled by hand, or let down while its beast is tethered.
     pub beast: Option<usize>,
+    /// Who has hold of its handles, by index in [`Scene::people`], and how far they have
+    /// it lifted: 1 held up to pull, 0 let down onto its legs (#212). The cart is drawn
+    /// with its handles in their hands.
+    pub puller: Option<usize>,
+    pub lift: f32,
 }
 
 /// A beast of burden a party has with it: an ox or a donkey drawing a cart, or tethered by
@@ -333,8 +338,8 @@ pub struct Scene {
     pub people: Vec<Figure>,
     /// Their fire, where it burns on the ground.
     pub fire: Option<(Vec3, Fire)>,
-    /// Small tents and bedrolls, each its middle on the ground and the way it lies.
-    pub tents: Vec<(Vec3, f32)>,
+    /// Bedrolls, each its middle on the ground and the way it lies, its foot that way. There
+    /// are no tents: everyone sleeps out under the sky, where they can be seen (#212).
     pub bedrolls: Vec<(Vec3, f32)>,
     pub carts: Vec<Cart>,
     pub beasts: Vec<Beast>,
@@ -361,7 +366,6 @@ impl Scene {
             to: None,
             people: Vec::new(),
             fire: None,
-            tents: Vec::new(),
             bedrolls: Vec::new(),
             carts: Vec::new(),
             beasts: Vec::new(),
@@ -780,18 +784,30 @@ impl Travel {
                 (Vec3::new(p.x, ground(p), p.y), spot.out.y.atan2(spot.out.x), false)
             }
         };
+        // The bedroll on the highest ground under its length, so that none of it is in the
+        // ground and a sleeper lies on it rather than in it; and the place by the fire on
+        // its own ground, not the fire's (#212).
         let bed = fire + spot.out * m(1.4) - spot.along * m(1.0);
+        let bed_y = [-1.0f32, 0.0, 1.0].iter().map(|&u| ground(bed + spot.along * (u * BEDROLL_BACK))).fold(f32::MIN, f32::max);
+        let by_fire = fire - spot.along * m(1.1);
         Some(CamperPlan {
             id: (1u64 << 60) | ((week as u64 & 0xffff_ffff) << 20) | k as u64,
             region: self.region_near(fire),
+            home: self.nearest_town(fire),
             seed,
             spot,
-            bed: Vec3::new(bed.x, ground(bed), bed.y),
-            tent: unit(seed.rotate_left(7)) < 0.45,
+            bed: Vec3::new(bed.x, bed_y, bed.y),
+            by_fire: Vec3::new(by_fire.x, ground(by_fire), by_fire.y),
             seat,
             facing,
             fishing,
         })
+    }
+
+    /// The settlement nearest `p`, by index in `Network::settlements`: where a camper there
+    /// would say they come from.
+    fn nearest_town(&self, p: Vec2) -> Option<usize> {
+        (0..self.towns.len()).min_by(|&a, &b| self.towns[a].0.distance_squared(p).total_cmp(&self.towns[b].0.distance_squared(p)))
     }
 
     /// The region of the settlement nearest `p`, whose people a traveller there would be.
@@ -840,10 +856,16 @@ impl Travel {
                     if self.towns.iter().any(|t| t.0.distance(centre) < t.1 + m(30.0)) {
                         continue;
                     }
-                    // The fire's ground, and the ground the tents, carts and bedrolls
-                    // stand on about it.
+                    // The fire's ground, and the ground the bedrolls and carts lie and
+                    // stand on about it; then where the beasts are tethered.
                     let mut probe = vec![centre, centre + dir * m(2.5), centre - dir * m(2.5), centre + out * m(3.4), centre - out * (off - m(0.8)).max(m(0.6))];
-                    probe.extend(ends.iter().map(|&e| centre - out * CART_ROW + dir * e));
+                    probe.extend(ends.iter().map(|&e| centre - out * CART_ROW + dir * (ROW_AHEAD + e)));
+                    // And the row of carts, one or two of them, from the back of the first
+                    // to the handles of the last, for a camp far enough off the trail to
+                    // have one (a lone camper's has none).
+                    if off > CART_ROW {
+                        probe.extend([-2.2f32, -1.5, 0.0, 1.5, 2.9].map(|e| centre - out * CART_ROW + dir * (ROW_AHEAD + m(e))));
+                    }
                     let cols: Vec<Column> = probe.iter().map(|&q| col(q)).collect();
                     let dry = cols.iter().all(|k| k.water_surface().is_none() && k.river > m(1.0) && matches!(k.cover, Cover::Land | Cover::Beach | Cover::Bank));
                     // The fire well off any trail, not just this one, and nothing on one.
@@ -858,20 +880,7 @@ impl Travel {
                     }
                     let y = |k: usize| (cols[k].top() + 1) as f32;
                     let tethers = [0, 1].map(|k| if k < ends.len() { y(5 + k) } else { f32::NAN });
-                    // Each tent on the lowest ground under its four corners, so that no
-                    // corner of its foot hangs over the ground where it falls away; one
-                    // probe at the middle of where the tents go left a tent two metres
-                    // long floating on a slope (#211). Where they would go: the one tent,
-                    // or the two of a big party either side of it, as `camp` sets them.
-                    let tents = [0.0, -m(1.5), m(1.5)].map(|a| {
-                        let middle = centre + out * m(3.4) + dir * a;
-                        let mut low = i32::MAX;
-                        for (u, v) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
-                            low = low.min(col(middle + dir * (u * m(0.95)) + out * (v * m(0.7))).top());
-                        }
-                        (low + 1) as f32
-                    });
-                    return Some(Spot { fire: Vec3::new(centre.x, y(0), centre.y), out, along: dir, by: s, beside: p, beyond: y(3), near: y(4), tethers, tents });
+                    return Some(Spot { fire: Vec3::new(centre.x, y(0), centre.y), out, along: dir, by: s, beside: p, beyond: y(3), near: y(4), tethers });
                 }
                 s -= m(12.0);
             }
@@ -940,10 +949,10 @@ impl Travel {
             // Where the day's walk ends if there is a spot; if not, they stop earlier.
             self.camp_spot(c, &way, (target - m(240.0), target), side, m(5.0), &ends).or_else(|| self.camp_spot(c, &way, (target - m(700.0), target - m(240.0)), side, m(5.0), &ends))
         };
-        let morning = camp(today - 1);
-        let evening = camp(today);
-        let s0 = morning.as_ref().map_or(0.0, |c| c.by);
-        let s1 = evening.as_ref().map_or(if today == j.days - 1 { len } else { (DAY_WALK * (today + 1) as f32).min(len) }, |c| c.by);
+        let morning = camp(today - 1).map(|s| self.lay_camp(c, s, members.len(), carts, j.seed));
+        let evening = camp(today).map(|s| self.lay_camp(c, s, members.len(), carts, j.seed));
+        let s0 = morning.as_ref().map_or(0.0, |c| c.spot.by);
+        let s1 = evening.as_ref().map_or(if today == j.days - 1 { len } else { (DAY_WALK * (today + 1) as f32).min(len) }, |c| c.spot.by);
         // The stretch walked today, with the height of the trail underfoot.
         let mut pts = Vec::new();
         let mut s = s0;
@@ -971,7 +980,48 @@ impl Travel {
             pts,
             along,
             moving,
+            day: today,
+            days: j.days,
         }
+    }
+
+    /// The camp a party of `n` with `carts` carts lays out about `spot`, the ground under it
+    /// looked at (#212). Each sits in a ring about the fire facing it, their bedroll laid
+    /// out behind them; each is turned a little about the ring, where that helps, so that
+    /// their bedroll lies on level ground and clear of the carts. A bedroll lies on the
+    /// highest ground under it, so none of it is in the ground, and its sleeper on it.
+    fn lay_camp(&self, c: &Continent, spot: Spot, n: usize, carts: usize, seed: u32) -> Camp {
+        let fire = flat(spot.fire);
+        let sampler = Sampler::new(c, self.world_seed, fire.x.floor() as i32 - 17, fire.y.floor() as i32 - 17, 35);
+        let top = |p: Vec2| sampler.column(p.x.floor() as i32, p.y.floor() as i32).top();
+        let rows: Vec<Vec2> = (0..carts).map(|k| cart_row(&spot, carts, k)).collect();
+        let cart_ys = rows
+            .iter()
+            .map(|&p| ([-1.0f32, 0.0, 1.0].iter().map(|&u| top(p + spot.along * (u * m(0.6)))).max().unwrap_or(0) + 1) as f32)
+            .collect();
+        let turn0 = unit(seed) * std::f32::consts::TAU;
+        let places = (0..n)
+            .map(|k| {
+                let base = (k as f32 + 0.5) / n as f32 * std::f32::consts::TAU + turn0;
+                let reach = m(1.7 + 0.3 * ((k % 2) as f32));
+                let mut best: Option<(f32, Place)> = None;
+                for nudge in [0.0f32, 0.12, -0.12, 0.24, -0.24] {
+                    let a = base + nudge;
+                    let p = fire + Vec2::from_angle(a) * reach;
+                    let back = Vec2::from_angle(a);
+                    let under: Vec<i32> = [0.0f32, 0.5, 1.0].iter().map(|&u| top(p + back * (u * 2.0 * BEDROLL_BACK))).collect();
+                    let (hi, lo) = (*under.iter().max().expect("three"), *under.iter().min().expect("three"));
+                    let crowded = rows.iter().any(|&r| (0..3).any(|u| (p + back * (u as f32 * BEDROLL_BACK)).distance(r) < m(1.3)));
+                    let cost = (hi - lo) as f32 + if crowded { 4.0 } else { 0.0 } + nudge.abs();
+                    let place = Place { seat: Vec3::new(p.x, (top(p) + 1) as f32, p.y), facing: toward(p, fire), bed: (hi + 1) as f32 };
+                    if best.is_none_or(|b| cost < b.0) {
+                        best = Some((cost, place));
+                    }
+                }
+                best.expect("a place").1
+            })
+            .collect();
+        Camp { spot, places, carts: cart_ys }
     }
 
     /// Where party `id` of settlers is at `hour` of `day`, roughly (on the road, as they
@@ -1078,8 +1128,8 @@ fn fill_heights(pts: &mut [Vec3], or: f32) {
 
 /// A spot to camp: the fire's place on the ground, the way out from the trail to it and
 /// the way along the trail, how far along the way it is and the trail point beside it,
-/// and the height of the ground beyond the fire (where the tents go) and between it and
-/// the trail (where the carts are drawn up).
+/// and the height of the ground beyond the fire and between it and the trail (where the
+/// carts are drawn up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
     pub fire: Vec3,
@@ -1091,9 +1141,26 @@ pub struct Spot {
     pub near: f32,
     /// The height of the ground where each beast is tethered, NaN where there is none.
     pub tethers: [f32; 2],
-    /// The height each tent's foot stands at, the lowest ground under it: a party's one
-    /// tent, then the two of a big party's (#211).
-    pub tents: [f32; 3],
+}
+
+/// A settlers' camp about a [`Spot`], with the ground under it looked at (#212): where each
+/// of them sits about the fire and which way they face, and the height of the ground under
+/// each one's bedroll, laid out behind them; and the height of the ground under each cart
+/// drawn up between the fire and the road.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Camp {
+    pub spot: Spot,
+    pub places: Vec<Place>,
+    pub carts: Vec<f32>,
+}
+
+/// Where one of a party sits about their fire, the way they face it, and the height their
+/// bedroll lies at behind them, its foot at their seat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub seat: Vec3,
+    pub facing: f32,
+    pub bed: f32,
 }
 
 /// One party's journey in a spell.
@@ -1130,10 +1197,13 @@ pub enum Plan {
 pub struct CamperPlan {
     pub id: u64,
     region: Region,
+    /// The settlement nearest, which they say they come from.
+    home: Option<usize>,
     seed: u32,
     spot: Spot,
     bed: Vec3,
-    tent: bool,
+    /// Where they sit by the fire, on its own ground.
+    by_fire: Vec3,
     seat: Vec3,
     facing: f32,
     fishing: bool,
@@ -1150,11 +1220,14 @@ pub struct SettlersPlan {
     carts: usize,
     /// What draws the carts, if anything does but the settlers themselves.
     beast: Option<fauna::Kind>,
-    morning: Option<Spot>,
-    evening: Option<Spot>,
+    morning: Option<Camp>,
+    evening: Option<Camp>,
     pts: Vec<Vec3>,
     along: Vec<f32>,
     moving: bool,
+    /// Which day of their journey this is, from 0, and how many days it takes.
+    day: i64,
+    days: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -1225,11 +1298,19 @@ impl Plan {
         }
     }
 
-    /// How many settlers are on the road together, those asleep in the tents too; None
-    /// for the others, who are all in sight.
+    /// How many settlers are on the road together; None for the others.
     pub fn party(&self) -> Option<usize> {
         match self {
             Plan::Settlers(p) => Some(p.members.len()),
+            _ => None,
+        }
+    }
+
+    /// For settlers, which day of their journey the day planned for is, from 0, and how
+    /// many days the journey takes: for what they say of the road (#212).
+    pub fn journey(&self) -> Option<(i64, i64)> {
+        match self {
+            Plan::Settlers(p) => Some((p.day, p.days)),
             _ => None,
         }
     }
@@ -1261,20 +1342,15 @@ fn flat(p: Vec3) -> Vec2 {
 impl CamperPlan {
     fn at(&self, hour: f32) -> Scene {
         let mut scene = Scene::new(self.id, Kind::Camper, self.region);
+        scene.from = self.home;
         let fire = self.spot.fire;
-        // Asleep at night, and, out under the sky, for an hour after the midday meal.
-        let asleep = !(6.5..21.5).contains(&hour) || (!self.tent && (13.0..14.0).contains(&hour));
+        // Asleep at night, and for an hour after the midday meal.
+        let asleep = !(6.5..21.5).contains(&hour) || (13.0..14.0).contains(&hour);
         let lit = (6.0..9.0).contains(&hour) || (18.0..23.0).contains(&hour);
         scene.fire = Some((fire, if lit { Fire::Lit } else { Fire::Low }));
         let bed_turn = self.spot.along.y.atan2(self.spot.along.x);
-        if self.tent {
-            let t = flat(self.bed) + self.spot.out * m(0.8);
-            scene.tents.push((Vec3::new(t.x, self.bed.y, t.y), bed_turn));
-        } else {
-            scene.bedrolls.push((self.bed, bed_turn));
-        }
-        let by_fire = flat(fire) - self.spot.along * m(1.1);
-        let by_fire = Vec3::new(by_fire.x, fire.y, by_fire.y);
+        scene.bedrolls.push((self.bed, bed_turn));
+        let by_fire = self.by_fire;
         let (feet, facing, doing) = if asleep {
             // Lying along the bedroll, feet at its far end.
             let feet = flat(self.bed) + Vec2::from_angle(bed_turn) * BEDROLL_BACK;
@@ -1284,10 +1360,7 @@ impl CamperPlan {
         } else {
             (by_fire, toward(flat(by_fire), flat(fire)), Doing::Sitting)
         };
-        // Asleep in a tent, they are not seen.
-        if !(asleep && self.tent) {
-            scene.people.push(Figure { seed: self.seed, who: Who::Adult, work: Work::Camper, feet, facing, doing });
-        }
+        scene.people.push(Figure { seed: self.seed, who: Who::Adult, work: Work::Camper, feet, facing, doing });
         scene.doing = doing.word();
         scene.at = fire;
         scene
@@ -1295,18 +1368,83 @@ impl CamperPlan {
 }
 
 /// Room each walker takes along the road; the room a handcart takes behind its puller,
-/// and how far behind them its middle is.
+/// and how far behind them its middle is: the cart is the settlements' own handcart
+/// (#212), its handle bar in the hands of whoever pulls it, just behind them.
 const WALKER: f32 = m(1.5);
 const CART: f32 = m(2.8);
-const CART_BEHIND: f32 = m(2.0);
+pub const CART_BEHIND: f32 = m(1.45);
 /// Half a cart's length, its bed alone; how far its shafts reach out ahead of its middle.
-const CART_HALF: f32 = m(0.75);
-const SHAFTS: f32 = m(1.95);
+const CART_HALF: f32 = m(0.6);
+const SHAFTS: f32 = m(1.4);
 /// How far ahead of a beast's body its leader walks, at its head, and how far out to the
-/// side; how far from the fire toward the road the row of carts stands in camp.
+/// side; how far from the fire toward the road the row of carts stands in camp, and how
+/// far on along the road from the fire its middle is, so that a cart coming off the road
+/// behind it has room to swing in to its place rather than being pushed in sideways.
 const AT_HEAD: f32 = m(0.6);
 const BESIDE: f32 = m(0.75);
 const CART_ROW: f32 = m(2.8);
+const ROW_AHEAD: f32 = m(3.0);
+/// How far through the walk off the road a cart is drawn up in its place (the rest of the
+/// way its handles are let down and its puller goes to the fire), and how far through the
+/// walk back to it in the morning it is taken up again.
+const DRAWN_UP: f32 = 0.6;
+const LET_DOWN: f32 = 0.72;
+const TAKEN_UP: f32 = 0.3;
+const PULLING: f32 = 0.42;
+
+/// Where cart `c` of `carts` is drawn up in camp about `spot`.
+fn cart_row(spot: &Spot, carts: usize, c: usize) -> Vec2 {
+    flat(spot.fire) - spot.out * CART_ROW + spot.along * (ROW_AHEAD + c as f32 * m(3.0) - m(1.5) * (carts - 1) as f32)
+}
+
+/// The way a cart is drawn off the road into its place in camp, or out of it back onto
+/// the road (#212): a curve from `a`, running `ha`, to `b`, running `hb`, by how far along
+/// it. The cart goes along it the way it faces, turning as it goes, and is never pushed
+/// sideways.
+struct Swing {
+    pts: Vec<Vec3>,
+    along: Vec<f32>,
+    end: f32,
+}
+
+impl Swing {
+    fn new(a: Vec3, ha: f32, b: Vec3, hb: f32) -> Self {
+        let (fa, fb) = (flat(a), flat(b));
+        let d = (fa.distance(fb) * 0.45).clamp(m(1.0), m(5.0));
+        let (c1, c2) = (fa + Vec2::from_angle(ha) * d, fb - Vec2::from_angle(hb) * d);
+        let pts: Vec<Vec3> = (0..=24)
+            .map(|i| {
+                let t = i as f32 / 24.0;
+                let u = 1.0 - t;
+                let p = fa * (u * u * u) + c1 * (3.0 * u * u * t) + c2 * (3.0 * u * t * t) + fb * (t * t * t);
+                Vec3::new(p.x, a.y + (b.y - a.y) * t, p.y)
+            })
+            .collect();
+        let along = measure(&pts);
+        Swing { pts, along, end: hb }
+    }
+
+    fn length(&self) -> f32 {
+        self.along.last().copied().unwrap_or(0.0)
+    }
+
+    /// The point `s` along and the way it runs there; past its end, on the way it ends.
+    fn at(&self, s: f32) -> (Vec3, f32) {
+        let len = self.length();
+        if s <= len {
+            return along_line(&self.pts, &self.along, s.max(0.0));
+        }
+        let e = self.pts[self.pts.len() - 1];
+        let d = Vec2::from_angle(self.end) * (s - len);
+        (Vec3::new(e.x + d.x, e.y, e.z + d.y), self.end)
+    }
+}
+
+/// `x` from 0 to 1 eased in and out.
+fn ease(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
 
 /// About how long a beast's body is, nose and tail aside, for the room it takes in the
 /// file and in camp: the model drawn is its own size, near enough this.
@@ -1371,41 +1509,27 @@ impl SettlersPlan {
         (places, carts, back)
     }
 
-    /// Their camp about `spot`: the carts drawn up between the fire and the road and
-    /// the tents beyond it, put in `scene`, and the place each sits about the fire,
-    /// facing in.
-    fn camp(&self, spot: &Spot, scene: &mut Scene) -> Vec<(Vec3, f32)> {
+    /// Their camp: the carts drawn up between the fire and the road, let down onto their
+    /// legs, and the beasts tethered, put in `scene`.
+    fn camp(&self, camp: &Camp, scene: &mut Scene) {
+        let spot = &camp.spot;
         let fire = flat(spot.fire);
         let at = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
         let turn = spot.along.y.atan2(spot.along.x);
         for c in 0..self.carts {
-            let p = fire - spot.out * CART_ROW + spot.along * (c as f32 * m(3.0) - m(1.5) * (self.carts - 1) as f32);
-            scene.carts.push(Cart { at: at(p, spot.near), heading: turn, load: hash2(self.seed, c as i32, 0xca27), beast: None });
+            let p = cart_row(spot, self.carts, c);
+            let y = camp.carts.get(c).copied().unwrap_or(spot.near);
+            scene.carts.push(Cart { at: at(p, y), heading: turn, load: hash2(self.seed, c as i32, 0xca27), beast: None, puller: None, lift: 0.0 });
         }
         // The beasts tethered beyond the ends of the row of carts, facing out from it.
         if let Some(kind) = self.beast {
             for (c, &e) in tethers(self.carts, self.beast).iter().enumerate() {
-                let p = fire - spot.out * CART_ROW + spot.along * e;
+                let p = fire - spot.out * CART_ROW + spot.along * (ROW_AHEAD + e);
                 let y = if spot.tethers[c].is_finite() { spot.tethers[c] } else { spot.near };
                 let facing = turn + if e < 0.0 { std::f32::consts::PI } else { 0.0 };
                 scene.beasts.push(Beast { kind, seed: hash2(self.seed, c as i32, 0xbea5), feet: at(p, y), facing, walking: false, grazing: false });
             }
         }
-        let tents = 1 + (self.members.len() > 6) as usize;
-        for t in 0..tents {
-            let p = fire + spot.out * m(3.4) + spot.along * (t as f32 * m(3.0) - m(1.5) * (tents - 1) as f32);
-            let y = if tents == 1 { spot.tents[0] } else { spot.tents[1 + t] };
-            scene.tents.push((at(p, y), turn));
-        }
-        let n = self.members.len();
-        let turn0 = unit(self.seed) * std::f32::consts::TAU;
-        (0..n)
-            .map(|k| {
-                let a = (k as f32 + 0.5) / n as f32 * std::f32::consts::TAU + turn0;
-                let p = fire + Vec2::from_angle(a) * m(1.7 + 0.3 * ((k % 2) as f32));
-                (at(p, spot.fire.y), toward(p, fire))
-            })
-            .collect()
     }
 
     fn at(&self, hour: f32) -> Option<Scene> {
@@ -1427,13 +1551,16 @@ impl SettlersPlan {
         let room = (len - file).max(0.0);
         let tail = room * walked(hour);
         let halted = (HALT..ON).contains(&hour);
+        let pulls = |k: usize| carts.iter().position(|c| c.0 == k && c.2.is_none());
         let on_road: Vec<(Vec3, f32)> = places
             .iter()
             .enumerate()
             .map(|(k, &back)| {
                 let (p, dir) = walk(tail + file - back);
-                // Not quite in single file: each a little to one side or the other.
-                let side = Vec2::from_angle(dir + std::f32::consts::FRAC_PI_2) * if k % 2 == 0 { m(0.25) } else { -m(0.25) };
+                // Not quite in single file: each a little to one side or the other; but
+                // whoever pulls a cart keeps to the middle, the cart behind them.
+                let aside = if pulls(k).is_some() { 0.0 } else if k % 2 == 0 { m(0.25) } else { -m(0.25) };
+                let side = Vec2::from_angle(dir + std::f32::consts::FRAC_PI_2) * aside;
                 (Vec3::new(p.x + side.x, p.y, p.z + side.y), dir)
             })
             .collect();
@@ -1446,19 +1573,23 @@ impl SettlersPlan {
                 Some(Beast { kind: self.beast?, seed: hash2(self.seed, c as i32, 0xbea5), feet: p, facing: dir, walking: !halted, grazing: false })
             })
             .collect();
+        // A handcart follows whoever pulls it, turned toward them, its handles in their
+        // hands; let down onto its legs while they stop to eat.
         let road_carts: Vec<Cart> = carts
             .iter()
             .enumerate()
-            .map(|(c, &(_, back, beast))| {
+            .map(|(c, &(k, back, beast))| {
                 let (p, dir) = walk(tail + file - back);
-                let heading = match beast {
-                    Some(_) => toward(flat(p), flat(road_beasts[c].feet)),
-                    None => dir,
+                let (heading, puller) = match beast {
+                    Some(_) => (toward(flat(p), flat(road_beasts[c].feet)), None),
+                    None if flat(on_road[k].0).distance(flat(p)) > m(0.3) => (toward(flat(p), flat(on_road[k].0)), Some(k)),
+                    None => (dir, Some(k)),
                 };
-                Cart { at: p, heading, load: hash2(self.seed, c as i32, 0xca27), beast: beast.map(|_| c) }
+                let puller = puller.filter(|_| !halted);
+                Cart { at: p, heading, load: hash2(self.seed, c as i32, 0xca27), beast: beast.map(|_| c), puller, lift: puller.map_or(0.0, |_| 1.0) }
             })
             .collect();
-        let Some(spot) = camp else {
+        let Some(camp) = camp else {
             for (k, &(seed, who, work)) in self.members.iter().enumerate() {
                 let (mut feet, facing) = on_road[k];
                 let pulls = carts.iter().find(|c| c.0 == k);
@@ -1494,22 +1625,72 @@ impl SettlersPlan {
         };
         // In camp, or walking between it and the road: off it in the evening, back on
         // it in the morning.
-        let ring = self.camp(spot, &mut scene);
+        let spot = &camp.spot;
+        self.camp(camp, &mut scene);
         let blend = if morning { (SET_OFF - hour) / TURN_OFF } else { (hour - STOP) / TURN_OFF }.clamp(0.0, 1.0);
+        // How far through the walk between the road and the camp they are, whichever way
+        // they are going: 0 on the road, 1 settled in camp.
+        let through = if morning { 1.0 - blend } else { blend };
+        // Where each walker is going to or coming from in camp, and what they are about
+        // there instead of walking: those who have drawn a cart up are at its handles.
+        let mut busy: Vec<Option<(Vec3, f32, Doing)>> = vec![None; self.members.len()];
         if blend < 1.0 {
             for (c, cart) in scene.carts.iter_mut().enumerate() {
-                let road = road_carts[c];
-                cart.at = road.at.lerp(cart.at, blend);
-                cart.heading = road.heading;
-            }
-            // Led off the road to where they are tethered, or back to the shafts.
-            for (c, beast) in scene.beasts.iter_mut().enumerate() {
-                let Some(road) = road_beasts.get(c) else { continue };
-                let to = beast.feet;
-                beast.feet = road.feet.lerp(to, blend);
-                let way = if morning { flat(road.feet) - flat(to) } else { flat(to) - flat(road.feet) };
-                beast.facing = if way.length() > 0.5 { way.y.atan2(way.x) } else { road.facing };
-                beast.walking = true;
+                let (road, parked) = (road_carts[c], *cart);
+                // Drawn along a curve, the way it faces, into its place in the row in the
+                // evening, and out of it onto the road in the morning: turned to go
+                // where it goes, never pushed sideways (#212).
+                let swing = if morning { Swing::new(parked.at, parked.heading, road.at, road.heading) } else { Swing::new(road.at, road.heading, parked.at, parked.heading) };
+                let len = swing.length();
+                // How far along it the cart is, and how far up its handles are held.
+                let (s, lift) = if morning {
+                    (len * ease((through - PULLING) / (1.0 - PULLING)), ((through - TAKEN_UP) / (PULLING - TAKEN_UP)).clamp(0.0, 1.0))
+                } else {
+                    (len * ease(through / DRAWN_UP), 1.0 - ((through - DRAWN_UP) / (LET_DOWN - DRAWN_UP)).clamp(0.0, 1.0))
+                };
+                let (at, heading) = swing.at(s);
+                (cart.at, cart.heading) = (at, heading);
+                let k = carts[c].0;
+                match carts[c].2 {
+                    None => {
+                        // Whoever pulls it a cart's length ahead along the same curve, the
+                        // handles in their hands, while it moves or is being let down or
+                        // taken up.
+                        let holding = if morning { through >= TAKEN_UP } else { through < LET_DOWN };
+                        let (feet, facing) = swing.at(s + CART_BEHIND);
+                        if holding {
+                            (cart.puller, cart.lift) = (Some(k), lift);
+                            busy[k] = Some((feet, facing, Doing::Pulling));
+                        } else {
+                            // On their way to the handles, or from them to the fire.
+                            busy[k] = Some((feet, facing, Doing::Walking));
+                        }
+                    }
+                    Some(_) => {
+                        // A beast draws it in ahead of it and is then led off to be
+                        // tethered; in the morning it is led back and put to the shafts.
+                        let in_shafts = if morning { through >= TAKEN_UP } else { through < DRAWN_UP };
+                        if in_shafts {
+                            cart.beast = Some(c);
+                        }
+                        if let (Some(beast), Some(road)) = (scene.beasts.get_mut(c), road_beasts.get(c)) {
+                            let ahead = flat(road.feet).distance(flat(road_carts[c].at));
+                            let (shafts, facing) = swing.at(s + ahead);
+                            let tether = beast.feet;
+                            let t = if morning { (through / TAKEN_UP).clamp(0.0, 1.0) } else { ((through - DRAWN_UP) / (1.0 - DRAWN_UP)).clamp(0.0, 1.0) };
+                            if in_shafts {
+                                (beast.feet, beast.facing) = (shafts, facing);
+                            } else {
+                                // Between the shafts' end of the curve and the tether.
+                                let (from, to) = if morning { (tether, shafts) } else { (shafts, tether) };
+                                beast.feet = from.lerp(to, ease(t));
+                                let way = flat(to) - flat(from);
+                                beast.facing = if way.length() > 0.5 { way.y.atan2(way.x) } else { facing };
+                            }
+                            beast.walking = true;
+                        }
+                    }
+                }
             }
         } else {
             // Cropping the grass about them in the evening light; still by night.
@@ -1520,13 +1701,24 @@ impl SettlersPlan {
         scene.fire = Some((spot.fire, if (5.5..SET_OFF).contains(&hour) || (STOP..22.0).contains(&hour) { Fire::Lit } else { Fire::Low }));
         let asleep = !(5.5..21.5).contains(&hour);
         for (k, &(seed, who, work)) in self.members.iter().enumerate() {
-            let (sit, facing) = ring[k];
+            let place = camp.places[k];
+            let (sit, facing) = (place.seat, place.facing);
             let (road, dir) = on_road[k];
             if blend < 1.0 {
-                let feet = road.lerp(sit, blend);
-                // Facing the way they are going: off the road toward the fire in the
-                // evening, and back to the road in the morning.
-                let way = if morning { flat(road) - flat(sit) } else { flat(sit) - flat(road) };
+                // A puller at the handles of their cart; or walking, the way they are going,
+                // between the road (or the handles) and their place by the fire.
+                let (from, to, t) = match busy[k] {
+                    Some((feet, facing, Doing::Pulling)) => {
+                        scene.people.push(Figure { seed, who, work, feet, facing, doing: Doing::Pulling });
+                        continue;
+                    }
+                    Some((handles, _, _)) if morning => (sit, handles, (through / TAKEN_UP).clamp(0.0, 1.0)),
+                    Some((handles, _, _)) => (handles, sit, ((through - LET_DOWN) / (1.0 - LET_DOWN)).clamp(0.0, 1.0)),
+                    None if morning => (sit, road, through),
+                    None => (road, sit, through),
+                };
+                let feet = from.lerp(to, t);
+                let way = flat(to) - flat(from);
                 let facing = if way.length() > 0.5 { way.y.atan2(way.x) } else { dir };
                 scene.people.push(Figure { seed, who, work, feet, facing, doing: Doing::Walking });
                 continue;
@@ -1538,16 +1730,15 @@ impl SettlersPlan {
             } else {
                 Doing::Sitting
             };
+            let mut feet = sit;
             if doing == Doing::Asleep {
-                // The children and every third grown-up sleep in the tents, out of sight;
-                // the rest under the sky, on bedrolls, their feet to the fire.
-                if who == Who::Child || k % 3 == 2 {
-                    continue;
-                }
+                // Every one of them under the sky on a bedroll, their feet to the fire, the
+                // bedroll on the highest ground under it and they on it.
                 let bed = flat(sit) - Vec2::from_angle(facing) * BEDROLL_BACK;
-                scene.bedrolls.push((Vec3::new(bed.x, sit.y, bed.y), facing));
+                scene.bedrolls.push((Vec3::new(bed.x, place.bed, bed.y), facing));
+                feet.y = place.bed;
             }
-            scene.people.push(Figure { seed, who, work, feet: sit, facing, doing });
+            scene.people.push(Figure { seed, who, work, feet, facing, doing });
         }
         scene.doing = if blend < 1.0 {
             if morning { "breaking camp" } else { "making camp" }
