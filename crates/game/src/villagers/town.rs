@@ -1603,7 +1603,8 @@ impl Town {
             pts.push(qa.at);
         }
         pts.extend(eb);
-        Walk::new(pts)
+        // To or from the green, the way is open ground near its middle (see `walk_length`).
+        Walk::new(if pa == self.green_place || pb == self.green_place { unturned(pts) } else { pts })
     }
 
     /// The steps from the doorway of building `i` to `s` inside it (#204): in through the
@@ -1713,8 +1714,10 @@ impl Town {
         if self.across(pa, a, pb, b) {
             return a.at.distance(b.at);
         }
-        // From row to row of those before a well or a stall, up or down the way between.
-        if pa == pb && self.places[pa].what.crowd() {
+        // From row to row of those before a well or a stall, up or down the way between;
+        // and to or from the green, where the way may turn off short of its middle (see
+        // `unturned`).
+        if (pa == pb && self.places[pa].what.crowd()) || pa == self.green_place || pb == self.green_place {
             return self.walk((pa, a), (pb, b)).length();
         }
         end(pa, a) + self.dist[pa][pb] + end(pb, b)
@@ -1826,4 +1829,23 @@ impl Town {
             _ => None,
         }
     }
+}
+
+/// `pts` without any point the way goes to and straight back from, as it does to the middle
+/// of the green for a spot on it short of the middle: they turn off where the way back
+/// leaves it, rather than walk on to the middle and about, back into anyone coming behind.
+fn unturned(mut pts: Vec<Vec3>) -> Vec<Vec3> {
+    pts.dedup_by(|a, b| a.distance_squared(*b) < 1e-6);
+    let mut i = 1;
+    while i + 1 < pts.len() {
+        let (u, v) = (flat(pts[i] - pts[i - 1]), flat(pts[i + 1] - pts[i]));
+        if u.length_squared() > 1e-6 && v.length_squared() > 1e-6 && u.normalize().dot(v.normalize()) < -0.9 {
+            pts.remove(i);
+            // The way on from the one before may now go back on the way to it.
+            i = (i - 1).max(1);
+        } else {
+            i += 1;
+        }
+    }
+    pts
 }

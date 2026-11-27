@@ -25,6 +25,7 @@ use super::{
     Placed, WALK_SIGHT,
     day::Plan,
     lanes::{Walk, flat},
+    motion,
     town::{Spot, Town},
 };
 use crate::character::{self, Task};
@@ -315,10 +316,14 @@ pub enum State {
 /// door, from 0 at the doorway); and the level of their feet and the building they are
 /// in. Someone coming to their spot or setting off from it is stepped round both as they
 /// go and as they will be or were there, the one giving way to the other as they come.
+/// Someone sitting down or getting up, or bending to their work, is stepped round as far
+/// out as they are, but gone round on the side that `whole`, the line they lie along once
+/// settled, says, so that the side does not change as they settle.
 #[derive(Clone, Copy, Debug)]
 struct Body {
     n: usize,
     spot: (Vec2, Vec2),
+    whole: (Vec2, Vec2),
     at: Vec2,
     heading: Vec2,
     moving: f32,
@@ -389,10 +394,11 @@ fn square(p: Vec2) -> (i32, i32) {
     ((p.x / SQUARE).floor() as i32, (p.y / SQUARE).floor() as i32)
 }
 
-/// Steps everyone walking in sight of `eye` in `town` aside from those near them, as
-/// they are placed in `figs` (by resident, with where they are in their day by `plans`),
-/// along their `routes`: moves their feet off the way and turns them the way they go.
-pub fn keep_off(town: &Town, plans: &[Plan], eye: Vec3, routes: &mut Routes, figs: &mut [Option<(Placed, State)>], scratch: &mut Scratch) {
+/// Steps everyone walking in sight of `eye` in `town` at `hour` aside from those near
+/// them, as they are placed in `figs` (by resident, with where they are in their day by
+/// `plans`), along their `routes`: moves their feet off the way and turns them the way
+/// they go.
+pub fn keep_off(town: &Town, plans: &[Plan], hour: f32, eye: Vec3, routes: &mut Routes, figs: &mut [Option<(Placed, State)>], scratch: &mut Scratch) {
     let sight = worldgen::scale::m(WALK_SIGHT);
     let Scratch { bodies, filed, near, still: stills } = scratch;
     bodies.clear();
@@ -406,31 +412,40 @@ pub fn keep_off(town: &Town, plans: &[Plan], eye: Vec3, routes: &mut Routes, fig
         let Some(r) = town.residents.get(n) else { continue };
         let lying = character::lying_length(&r.person.look.build);
         let here = flat(p.0);
-        let still = |a: Vec2, b: Vec2| Body { n, spot: (a, b), at: here, heading: Vec2::ZERO, moving: 0.0, present: 1.0, y: p.0.y, inside: p.6 };
+        let still = |a: Vec2, b: Vec2, whole: (Vec2, Vec2)| Body { n, spot: (a, b), whole, at: here, heading: Vec2::ZERO, moving: 0.0, present: 1.0, y: p.0.y, inside: p.6 };
         let body = match *state {
             State::At(i) => {
                 let Some(s) = plans[n].stays.get(i) else { continue };
+                // Only as far out as they are sat down or bent to their work yet: the legs
+                // of someone sitting down on the grass come out as they sit, over a second
+                // or so, and do not shove aside all at once whoever is passing just then.
                 let (a, b, _) = outline(&s.spot, lying);
-                still(a, b)
+                let into = motion::at_stay(&plans[n], i, hour, r.person.look.carried).into;
+                let at = flat(s.spot.at);
+                still(at.lerp(a, into), at.lerp(b, into), (a, b))
             }
-            State::Held => still(here, here),
+            State::Held => still(here, here, (here, here)),
             State::Going(i, d) => {
                 let Some(route) = routes.get(&(n, i)) else { continue };
                 let length = route.walk.length();
                 // Near either end, they are much as they were at the stay or will be at
-                // the next: seated still, or abed; or, coming out of a door or going in,
+                // the next, standing still there; or, coming out of a door or going in,
                 // only just there to be stepped round. Halfway along a short walk they
                 // are wholly walking.
                 let off = d.min(length - d);
                 let Some(s) = plans[n].stays.get(if d < length * 0.5 { i } else { i + 1 }) else { continue };
-                let (moving, present, spot) = match s.spot.inside == p.6 {
+                // As they will be or were there, they are still standing: they sit or lie
+                // down, or bend to their work, only once there (see above). Otherwise, on a
+                // walk of a pace or two, they would sit down in a tenth of a second with
+                // their legs across the way of someone going by.
+                let (moving, present, spot, whole) = match s.spot.inside == p.6 {
                     true => {
-                        let o = outline(&s.spot, lying);
-                        (ramp(off / SETTLE.min(length * 0.5).max(1e-3)), 1.0, (o.0, o.1))
+                        let (at, o) = (flat(s.spot.at), outline(&s.spot, lying));
+                        (ramp(off / SETTLE.min(length * 0.5).max(1e-3)), 1.0, (at, at), (o.0, o.1))
                     }
-                    false => (1.0, ramp(off / SHAPE.min(length * 0.5).max(1e-3)), (here, here)),
+                    false => (1.0, ramp(off / SHAPE.min(length * 0.5).max(1e-3)), (here, here), (here, here)),
                 };
-                Body { n, spot, at: here, heading: route.walk.heading(d, COURSE), moving, present, y: p.0.y, inside: p.6 }
+                Body { n, spot, whole, at: here, heading: route.walk.heading(d, COURSE), moving, present, y: p.0.y, inside: p.6 }
             }
         };
         if body.present > 0.0 {
@@ -522,6 +537,9 @@ struct Still {
     dc: f32,
     lo: f32,
     hi: f32,
+    /// The same once they are settled, sat or lain down or bent to their work, which
+    /// settles which side they are gone round.
+    whole: (f32, f32),
     weight: f32,
     depth: f32,
 }
@@ -582,29 +600,31 @@ fn aside(route: &Route, n: usize, d: f32, near: &[u32], bodies: &[Body], still: 
         if there <= 0.0 {
             continue;
         }
-        beside(walk, d, from, to, o.spot.0, o.spot.1, |rel, dc, lat, h_along, h_across, _| {
+        let (shift, half) = ((o.whole.0 + o.whole.1 - o.spot.0 - o.spot.1) * 0.5, (o.whole.1 - o.whole.0) * 0.5);
+        beside(walk, d, from, to, o.spot.0, o.spot.1, |rel, dc, lat, h_along, h_across, t| {
             let weight = there * bump(rel, h_along + clear, AHEAD, PAST);
             let (lo, hi) = (lat - h_across - clear, lat + h_across + clear);
+            let (mid, across) = (lat + shift.dot(t.perp()), half.dot(t.perp()).abs());
             if weight > 0.0 {
-                still.push(Still { dc, lo, hi, weight, depth: depth(lo, hi, 0.3) });
+                still.push(Still { dc, lo, hi, whole: (mid - across - clear, mid + across + clear), weight, depth: depth(lo, hi, 0.3) });
             }
         });
     }
     // Round each in the way on the side away from them, unless only the other side has
     // room; dead ahead, on the side the way turns toward beyond them, cutting the corner as
-    // anyone would, or else to the right. Only where they are settles which side, so that
-    // it holds as the walker comes up to them; where two stand too close together to go
-    // between, the walker may be asked round each a different way, and go between all the
-    // same.
+    // anyone would, or else to the right. Only where they are, as they will be settled,
+    // settles which side, so that it holds as the walker comes up to them and as they sit
+    // down or get up; where two stand too close together to go between, the walker may be
+    // asked round each a different way, and go between all the same.
     for o in still.iter() {
         if o.depth <= 0.0 {
             continue;
         }
         let (lo, hi) = (o.lo, o.hi);
-        let lat = (lo + hi) * 0.5;
+        let lat = (o.whole.0 + o.whole.1) * 0.5;
         let room = route.room_at(o.dc);
         let short = |need: f32, room: f32| (need - room).max(0.0);
-        let (r_short, l_short) = (short(hi, room[0]), short(-lo, room[1]));
+        let (r_short, l_short) = (short(o.whole.1, room[0]), short(-o.whole.0, room[1]));
         let turn = walk.heading(o.dc + COURSE, COURSE).dot(walk.heading(o.dc - COURSE, COURSE).perp());
         let mut to_right = if lat.abs() > TIE { lat < 0.0 } else { turn > -0.2 };
         if to_right && l_short + 0.05 < r_short {

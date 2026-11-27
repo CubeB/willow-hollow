@@ -870,7 +870,7 @@ fn placed_at(town: &Town, plans: &[day::Plan], hour: f32, eye: Vec3, routes: &mu
     let mut figs: Vec<_> = town.residents.iter().map(|r| figure(town, &plans[r.n], r, hour, eye, routes)).collect();
     let started = std::time::Instant::now();
     if keep_off {
-        avoid::keep_off(town, plans, eye, routes, &mut figs, scratch);
+        avoid::keep_off(town, plans, hour, eye, routes, &mut figs, scratch);
     }
     (figs, started.elapsed().as_secs_f64() * 1e6)
 }

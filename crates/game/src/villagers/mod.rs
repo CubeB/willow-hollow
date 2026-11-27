@@ -454,7 +454,7 @@ impl Villagers {
                 }
                 placed.push(f);
             }
-            avoid::keep_off(town, &near.plans, eye, &mut near.routes, placed, &mut self.scratch);
+            avoid::keep_off(town, &near.plans, hour, eye, &mut near.routes, placed, &mut self.scratch);
             for (r, f) in town.residents.iter().zip(placed.iter()) {
                 let Some((mut f, state)) = *f else { continue };
                 // Going in at a door or coming out, they are indoors while within the walls
