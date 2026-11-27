@@ -361,6 +361,26 @@ impl GameWorld {
         out
     }
 
+    /// The fires of lived-in homes within `reach` voxels of the column at `(x, z)`, each
+    /// with the top of its chimney or smoke hole (as [`Self::chimneys_near`] gives them),
+    /// in world voxels: the middle of the voxel the flame is in. Never blocks. The game
+    /// lights the room about each from here (#210).
+    pub fn hearths_near(&self, x: i32, z: i32, reach: i32) -> Vec<(glam::DVec3, glam::DVec3)> {
+        let mut out = Vec::new();
+        let (lo, hi) = (cell_of(x - reach, z - reach), cell_of(x + reach, z + reach));
+        let (centre, r2) = (glam::DVec2::new(x as f64, z as f64), reach as f64 * reach as f64);
+        for mz in lo.1..=hi.1 {
+            for mx in lo.0..=hi.0 {
+                let Some(c) = self.continent_if_ready(mx, mz) else { continue };
+                let origin = glam::DVec3::new((mx * MACRO_SIZE) as f64, 0.0, (mz * MACRO_SIZE) as f64);
+                let lives = self.lives(mx, mz, &c);
+                let lit = c.trails.hearths.iter().zip(&c.trails.chimneys).enumerate().filter(|&(i, _)| lives.smokes(&c.trails, i));
+                out.extend(lit.map(|(_, (f, s))| (f.as_dvec3() + origin, s.as_dvec3() + origin)).filter(|(p, _)| (glam::DVec2::new(p.x, p.z) - centre).length_squared() <= r2));
+            }
+        }
+        out
+    }
+
     /// The tops of the chimneys and smoke holes of lived-in homes within `reach` voxels
     /// of the column at `(x, z)`, in world voxels. Never blocks: nothing from a continent
     /// not yet simulated. This is where the game sends chimney smoke up from.

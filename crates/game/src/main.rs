@@ -22,6 +22,7 @@ mod incense;
 mod insects;
 mod inventory;
 mod journal;
+mod light;
 mod lod;
 mod minimap;
 mod overlay;
@@ -1231,6 +1232,9 @@ struct Running {
     embers: Vec<DVec3>,
     /// The chimneys of the homes near the player, and which are smoking at this hour.
     chimneys: chimneys::Chimneys,
+    /// The fixed lights about the camera and the light of the sky indoors (#210):
+    /// `light::Lights::light` lights one more.
+    lights: light::Lights,
     /// The guest beds of the taverns near the player: the middle of each, on its boards.
     beds: Vec<DVec3>,
     /// The burners at the shrines near the player, where incense is lit (#40).
@@ -1546,6 +1550,7 @@ impl Running {
             thing_near: None,
             embers: Vec::new(),
             chimneys,
+            lights: light::Lights::new(),
             beds: Vec::new(),
             burners: Vec::new(),
             villagers: villagers::Villagers::new(),
@@ -2724,8 +2729,10 @@ impl Running {
 
         self.cpu.lap(2);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        let mut lamps: Vec<(DVec3, f32)> = self.streamer.lamps_near(self.camera.pos, m(24.0)).map(|p| (p.as_dvec3() + DVec3::splat(0.5), 1.0)).collect();
-        lamps.extend(burning.iter().map(|&heart| firelight(heart, clock)));
+        // The lanterns and embers built into the world, and the hearths, light the field of
+        // light (#210), which walls stop; what moves or flickers hard is a lamp.
+        self.lights.update(dt, &self.world, self.camera.pos, self.env.time, &mut self.voxels, self.streamer.lamps_near(self.camera.pos, m(36.0)));
+        let mut lamps: Vec<(DVec3, f32)> = burning.iter().map(|&heart| firelight(heart, clock)).collect();
         lamps.extend(self.travellers.burning(self.camera.pos).into_iter().map(|heart| firelight(heart, clock)));
         lamps.extend(held_light);
         lamps.extend(self.villagers.lamps(self.camera.pos, self.env.time, festival_lit));
@@ -2765,6 +2772,7 @@ impl Running {
             ground,
             lamps: &lamps,
             shafts: self.settings.shafts,
+            light: self.lights.field(),
         };
         // The scene is drawn into the renderer's own textures and handed to the GPU
         // before waiting for the window's next image, which is not free until the last
@@ -3710,8 +3718,9 @@ fn main() -> Result<()> {
                 log::debug!("nest of {:?} in a {:?} at {} {} {}, facing {}", n.kind, n.host, n.door.x, n.door.y, n.door.z, n.out);
             }
         }
-        let mut lamps: Vec<(DVec3, f32)> = streamer.lamps_near(camera.pos, m(24.0)).map(|p| (p.as_dvec3() + DVec3::splat(0.5), 1.0)).collect();
-        lamps.extend(fires.iter().map(|&heart| firelight(heart, 0.6)));
+        let mut lights = light::Lights::new();
+        lights.settle(&world, camera.pos, env.time, &mut voxels, streamer.lamps_near(camera.pos, m(36.0)));
+        let mut lamps: Vec<(DVec3, f32)> = fires.iter().map(|&heart| firelight(heart, 0.6)).collect();
         lamps.extend(travellers.burning(camera.pos).into_iter().map(|heart| firelight(heart, 0.6)));
         lamps.extend(folk.lamps(camera.pos, env.time, festival_lit));
         let met = travellers.marks();
@@ -3877,6 +3886,7 @@ fn main() -> Result<()> {
             particles.wind.lagged * OLD_VOXEL,
             weather.places(env.date, settings.year_days, warmth, settings.seed),
             &lamps,
+            lights.field(),
             &mut hud,
         )?;
         let s = streamer.stats;

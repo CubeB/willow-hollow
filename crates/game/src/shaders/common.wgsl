@@ -76,6 +76,9 @@ struct Globals {
     // Bare earth today, by biome id: x how muddy in the thaw, y how dusty in a dry
     // summer, 0..1 (season::soil).
     soil: array<vec4<f32>, 24>,
+    // The field of light about the camera (light.rs, see field_light): xyz its corner,
+    // camera-relative, in voxels; w 1 if there is one.
+    light_field: vec4<f32>,
 };
 
 struct Shadows {
@@ -96,6 +99,11 @@ struct Shadows {
 // field can stand in them (cloud_bound): level CLOUD_LEVEL in squares of CLOUD_COARSE,
 // the last level (CLOUD_LEVELS - 1) in the whole grid.
 @group(0) @binding(4) var cloud_field: texture_2d<f32>;
+// The field of light about the camera (light.rs): in each open voxel how much of the
+// sky's light reaches it (r) and how much of the fires' (g), and 1 (b); all 0 in a solid
+// one. Filtered, and divided by b, it is the light of the open voxels round a point.
+@group(0) @binding(5) var light_field: texture_3d<f32>;
+@group(0) @binding(6) var light_sampler: sampler;
 
 fn hash3(p: vec3<i32>) -> f32 {
     var h = bitcast<u32>(p.x) * 0x8da6b343u
@@ -637,6 +645,63 @@ fn local_lights(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     }
     return sum;
 }
+
+// The light of the field about the camera at a camera-relative point in the open: x how
+// much of the sky's light reaches it, 1 in the open; y how much of the fixed fires' (see
+// fire_light). Outside the field, the sky's all and no fire, as everything was lit before
+// there was one; and so it fades toward the field's edge, which the camera never comes
+// near. A face is lit by the voxels before it: look half a voxel out from it.
+fn field_light(rel: vec3<f32>) -> vec2<f32> {
+    if (G.light_field.w < 0.5) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let size = vec3<f32>(textureDimensions(light_field));
+    let p = rel - G.light_field.xyz;
+    let inside = min(p, size - p);
+    let edge = min(inside.x, min(inside.y, inside.z));
+    if (edge <= 1.0) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let t = textureSampleLevel(light_field, light_sampler, p / size, 0.0);
+    // Nothing open round the point (a part finer than a voxel set into a solid one).
+    if (t.b < 0.02) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let fade = smoothstep(1.0, 8.0, edge);
+    let v = t.rg / t.b;
+    return vec2<f32>(mix(1.0, v.x, fade), v.y * fade);
+}
+
+// How much less a place out of the open is lit by the sky than the open is, from the
+// field's measure: a little goes a long way into a room, by the light bounced about it,
+// and some is always there.
+fn sky_share(sky: f32) -> f32 {
+    let s = clamp(sky, 0.0, 1.0);
+    return SKY_FLOOR + (1.0 - SKY_FLOOR) * s * s;
+}
+const SKY_FLOOR: f32 = 0.06;
+
+// The light of the fixed fires (hearths, lanterns, embers) at a camera-relative point,
+// from the field's measure of it, `fire` (light.rs): it falls off as the sixth power of
+// what is left of its reach, as near enough the light of the lanterns falls off with
+// distance. It flickers, nearly together across a room. By day in the open the eye is
+// set for the sun and makes little of it; indoors, out of the sky's light, a fire shows
+// by day as at night.
+fn fire_light(rel: vec3<f32>, fire: f32, sky: f32) -> vec3<f32> {
+    if (fire <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let f2 = fire * fire;
+    let world = (rel.xz + G.cam_wrapped.xz) / (6.0 * VOXELS_PER_METRE);
+    let phase = vnoise(world) * 6.2831853;
+    let t = G.sun_dir.w;
+    let flicker = 1.0 + 0.07 * sin(t * 8.3 + phase) + 0.04 * sin(t * 13.1 + phase * 1.7);
+    let eye = mix(1.0, 0.1, (1.0 - darkness()) * clamp(sky, 0.0, 1.0));
+    return vec3<f32>(1.0, 0.68, 0.32) * (FIRE_BRIGHT * f2 * f2 * f2 * flicker * eye);
+}
+// How bright the brightest fire is (light.rs's BRIGHTEST) where it burns: as a lantern was
+// a metre off, as the lamps have it (local_lights).
+const FIRE_BRIGHT: f32 = 2.4;
 
 fn ambient(n: vec3<f32>) -> vec3<f32> {
     let sky = mix(mix(G.sky_horizon.rgb, G.sky_glow.rgb, 0.4), G.sky_zenith.rgb, 0.6) * (0.55 + 0.45 * n.y) * 0.8;

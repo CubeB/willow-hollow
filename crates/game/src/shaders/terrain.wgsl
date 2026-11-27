@@ -687,12 +687,28 @@ fn shade(in: VOut, ch: Chunk) -> vec4<f32> {
         let through = max(sun_reaching(still + G.sun_dir.xyz * (1.1 * ch.scale), G.sun_dir.xyz, beyond), select(0.0, 0.3, open));
         direct = G.sun_color.rgb * vec3<f32>(0.85, 1.0, 0.45) * (0.45 * through * min(-facing * 2.0 + 0.35, 1.0));
     }
-    let daylight = direct * fold.y + ambient(lit_n) * (ao * fold.x);
-    var light = daylight + local_lights(in.rel, n) * ao;
+    // Out of the open (indoors, under eaves, in a cave) less of the sky's light reaches,
+    // and the fixed fires light what is about them, as the field of light has it. Only
+    // near the camera, where the voxels are whole.
+    var field = vec2<f32>(1.0, 0.0);
+    var toward = 1.0;
+    if (ch.scale < 1.5) {
+        field = field_light(in.rel + n * 0.5);
+        if (field.y > 0.0) {
+            // Whether the face is turned toward the fire or away: its light grows a
+            // voxel further out from a face that looks toward it, and falls from one
+            // that looks away (a step of the field is FIRE_STEP, 0.025 a voxel).
+            let out = field_light(in.rel + n * 1.5).y;
+            toward = clamp(0.7 + 12.0 * (out - field.y), 0.4, 1.0);
+        }
+    }
+    let sky = sky_share(field.x);
+    let daylight = direct * fold.y + ambient(lit_n) * (ao * fold.x * sky);
+    var light = daylight + (local_lights(in.rel, n) + fire_light(in.rel, field.y, field.x) * toward) * ao;
     if (!open) {
         // Under a canopy the shade is not grey: it is lit by sun that has been through
         // and bounced among the leaves overhead.
-        light += G.sun_color.rgb * vec3<f32>(0.045, 0.075, 0.028) * (max(G.sun_dir.y, 0.0) * ao * G.sun_color.w);
+        light += G.sun_color.rgb * vec3<f32>(0.045, 0.075, 0.028) * (max(G.sun_dir.y, 0.0) * ao * G.sun_color.w * sky);
     }
     if ((in.flags & FLAG_EMISSIVE) != 0u) {
         // Lanterns and embers: faint by day, bright enough to bloom after dark.

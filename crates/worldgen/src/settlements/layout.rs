@@ -1466,6 +1466,15 @@ impl<'a> Town<'a> {
         if inside.fire.is_some() || own.as_ref().is_some_and(|o| o.fire.is_some()) {
             let q = origin + rotate(b.smoke, t);
             net.chimneys.push(Vec3::new(q.x as f32 + 0.5, q.y as f32, q.z as f32 + 0.5));
+            // #210: and where its fire burns, to light the room by. A furnished fire is in
+            // cells, turned as the beds are; a stage 3 building's is a voxel of embers.
+            let c = IVec3::new(CELLS / 2, 0, CELLS / 2);
+            let fire = match (inside.fire, own.as_ref().and_then(|o| o.fire)) {
+                (Some(f), _) => (rotate(f - c, t) + c + origin * CELLS).as_vec3() / CELLS as f32,
+                (None, Some(f)) => (origin + rotate(f, t)).as_vec3() + Vec3::splat(0.5),
+                (None, None) => Vec3::new(q.x as f32 + 0.5, q.y as f32, q.z as f32 + 0.5),
+            };
+            net.hearths.push(fire);
             // S8 (#207): whose chimney it is, for the years it stands cold.
             net.years.chimney_plot.push(plot as u32);
         }

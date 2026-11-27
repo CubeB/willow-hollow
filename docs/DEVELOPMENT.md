@@ -191,6 +191,17 @@ colour of its rock (`materials::cave_rock`), as the renderer has no sky occlusio
 only that rock shuts the eye in fully; the walls of a house, lit by the sky as the shade
 outside is, count for half, which opens the eye no more than about 1.4 times.
 
+Indoors the light comes from the field of light about the camera (`light.rs`, #210): a
+box of voxels 51 m across, worked out on a thread of its own, in which the sky's light
+spreads in at doors, windows and under eaves and the light of hearths, lanterns and
+embers spreads through the air, each stopped by walls. Every pixel of near terrain reads
+it once (`field_light` in `common.wgsl`). Where the sky is open overhead, and under a
+cave's darkened rock, it is the sky's all, so the outdoors and caves are lit as before. A
+screenshot logs `light:` with how many fixed lights there are, how long the field took and
+the light at the camera; with `RUST_LOG=warn,game::light=debug` it logs where each hearth
+and light is, to aim a shot into a room. Anything that burns in one place is lit with
+`Lights::light(key, at, bright)` and put out with `Lights::douse(key)`.
+
 The map's models are built on a worker thread, and how long each took is logged at
 debug level (`RUST_LOG=warn,game=debug`, "map model at step ..."). The columns of a
 model are `step` voxels wide, a power of two from 4 to 512 chosen from the zoom; up to

@@ -70,7 +70,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let ndl = max(dot(in.normal, G.sun_dir.xyz), 0.0);
         let sun = sun_visibility(in.rel, in.normal);
         // A lantern or a fire lights what stands by it, as it does the ground.
-        let light = G.sun_color.rgb * ndl * sun + ambient(in.normal) + local_lights(in.rel, in.normal);
+        // And, as the terrain is, by the sky only as far as it reaches indoors and by the
+        // fixed fires (field_light).
+        let field = field_light(in.rel);
+        let light = G.sun_color.rgb * ndl * sun + ambient(in.normal) * sky_share(field.x) + local_lights(in.rel, in.normal) + fire_light(in.rel, field.y, field.x);
         color = in.color.rgb * light;
         // A glow below zero is a gloss, as on a crow's black feathers: a blue-purple
         // shine where the sun glances off, and a little of the sky's at the edges.

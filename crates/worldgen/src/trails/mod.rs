@@ -336,6 +336,9 @@ pub struct Network {
     /// Where smoke leaves every lived-in home with a fire: the top of each chimney or
     /// smoke hole, in continent-local voxels. The game sends chimney smoke up from here.
     pub chimneys: Vec<Vec3>,
+    /// Where the fire burns in each of those homes, in step with `chimneys`, in
+    /// continent-local voxels: the game lights the room from it (#210).
+    pub hearths: Vec<Vec3>,
     /// Every walk-in building of every settlement, in the order they were laid out:
     /// settlement by settlement, each one's in the order its plots were chosen.
     pub plots: Vec<crate::settlements::layout::Plot>,

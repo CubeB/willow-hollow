@@ -80,7 +80,7 @@ pub fn enclosure(pos: DVec3, v: &mut impl Voxels) -> f32 {
 
 /// Whether `v` is one of the darker forms a cave's rock takes away from its mouth:
 /// `materials::cave_rock` registers them in order, nine to a tier.
-fn is_cave_rock(v: voxel::Voxel) -> bool {
+pub fn is_cave_rock(v: voxel::Voxel) -> bool {
     (worldgen::materials::CAVE1_STONE..=worldgen::materials::CAVE3_FLOWSTONE).contains(&v)
 }
 
@@ -544,7 +544,9 @@ impl Player {
 /// answers air until it arrives, so that they never hold up a frame.
 pub struct WorldVoxels {
     world: Arc<GameWorld>,
-    columns: HashMap<(i32, i32), Vec<(i32, PaddedChunk)>>,
+    /// Shared, so that the light about the camera can be worked out from them on a
+    /// thread of its own (light.rs).
+    columns: HashMap<(i32, i32), Column>,
     /// The currents in the same columns (see `ColumnOutput::currents`).
     currents: HashMap<(i32, i32), Vec<Current>>,
     /// The trees reaching into the same columns (see `ColumnOutput::trees`), to tell
@@ -555,6 +557,9 @@ pub struct WorldVoxels {
     /// The column the lookups were last trimmed around.
     centre: (i32, i32),
 }
+
+/// A column's chunks, as [`World::generate_column`] gives them.
+pub type Column = Arc<Vec<(i32, PaddedChunk)>>;
 
 /// Columns are kept this far from the middle, in columns each way, and those a lazy
 /// lookup asks for beyond it are not generated at all: they would only be dropped again.
@@ -605,7 +610,7 @@ pub fn take_sync_loads() -> (u32, f32) {
 /// The chunks of column `col`, generating it if it is not held yet.
 fn load<'a>(
     world: &GameWorld,
-    columns: &'a mut HashMap<(i32, i32), Vec<(i32, PaddedChunk)>>,
+    columns: &'a mut HashMap<(i32, i32), Column>,
     currents: &mut HashMap<(i32, i32), Vec<Current>>,
     trees: &mut HashMap<(i32, i32), Vec<worldgen::features::Placement>>,
     col: (i32, i32),
@@ -619,7 +624,7 @@ fn load<'a>(
         });
         currents.insert(col, out.currents);
         trees.insert(col, out.trees);
-        out.chunks
+        Arc::new(out.chunks)
     })
 }
 
@@ -663,7 +668,7 @@ impl WorldVoxels {
             while let Ok((col, out)) = loader.answer.try_recv() {
                 loader.asked.remove(&col);
                 if near(&col) && !self.columns.contains_key(&col) {
-                    self.columns.insert(col, out.chunks);
+                    self.columns.insert(col, Arc::new(out.chunks));
                     self.currents.insert(col, out.currents);
                     self.trees.insert(col, out.trees);
                 }
@@ -696,7 +701,20 @@ impl WorldVoxels {
             }
             return None;
         }
-        self.columns.get(&col).map(Vec::as_slice)
+        self.columns.get(&col).map(|c| c.as_slice())
+    }
+
+    /// The chunks of `col` to share, if they are held, asking for them in the background
+    /// if not, as [`Self::lazily`] does.
+    pub fn column_lazily(&mut self, col: (i32, i32)) -> Option<Column> {
+        self.peek(col)?;
+        self.columns.get(&col).cloned()
+    }
+
+    /// The chunks of `col` to share, generating them if they are not held yet.
+    pub fn column(&mut self, col: (i32, i32)) -> Column {
+        load(&self.world, &mut self.columns, &mut self.currents, &mut self.trees, col);
+        self.columns[&col].clone()
     }
 }
 

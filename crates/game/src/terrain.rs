@@ -1013,6 +1013,21 @@ fn gatherable(plants: &[voxel::mesh::PlantBox]) -> Vec<(IVec3, voxel::Voxel)> {
     out
 }
 
+/// The voxels that lanterns finer than a voxel burn in: on a post, hung in a tree, set on
+/// a table (#210). Not the glass of a lit window, which is the lamp or the fire behind it,
+/// nor the embers of a home's fire, which the hearths light (light.rs) as the household
+/// keeps it.
+fn lit_parts(plants: &[voxel::mesh::PlantBox]) -> Vec<IVec3> {
+    let mut out: Vec<IVec3> = plants
+        .iter()
+        .filter(|p| p.voxel == worldgen::materials::LANTERN)
+        .map(|p| (IVec3::from_array(p.lo) + IVec3::from_array(p.hi)).div_euclid(IVec3::splat(2 * CELLS)))
+        .collect();
+    out.sort_unstable_by_key(|p| p.to_array());
+    out.dedup();
+    out
+}
+
 fn lamp_voxels(chunks: &[(i32, voxel::PaddedChunk)], col: Col, mats: &voxel::Materials) -> Vec<IVec3> {
     use voxel::PAD;
     let lit: Vec<bool> = (0..mats.len()).map(|i| mats.get(i as voxel::Voxel).emissive).collect();
@@ -1132,7 +1147,8 @@ fn build_column(world: &GameWorld, models: &lod::Models, focus: &Focus, col: Col
         .collect();
     chunks.reverse();
     let t2 = Instant::now();
-    let lamps = lamp_voxels(&output.chunks, col, world.materials());
+    let mut lamps = lamp_voxels(&output.chunks, col, world.materials());
+    lamps.extend(lit_parts(&output.plants));
     let growing = gatherable(&output.plants);
     ColumnResult {
         cascades: output.cascades,

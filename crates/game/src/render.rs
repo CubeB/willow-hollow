@@ -269,6 +269,9 @@ struct Globals {
     streams: [[f32; 4]; 4],
     /// How muddy and how dusty bare earth is today in each biome: `season::soil`.
     soil: [[f32; 4]; SNOW_SLOTS],
+    /// The field of light about the camera (light.rs): xyz its corner, camera-relative,
+    /// in voxels; w 1 if there is one.
+    light_field: [f32; 4],
 }
 
 /// Rows in the table of seasons, which the shaders keep as 128.
@@ -342,6 +345,26 @@ fn snow_floor(snow: &[[f32; 4]]) -> f32 {
         snow.iter().map(|row| row[3]).fold(f32::INFINITY, f32::min)
     } else {
         -1.0e30
+    }
+}
+
+impl Renderer {
+    /// Uploads the field of light about the camera if it is not the one shown already,
+    /// and gives where it lies for the globals.
+    fn show_light(&mut self, gpu: &Gpu, field: Option<&crate::light::Field>, camera: DVec3) -> [f32; 4] {
+        let Some(field) = field else { return [0.0; 4] };
+        if self.light_shown.map(|s| s.0) != Some(field.id) {
+            let [x, y, z] = crate::light::SIZE.map(|n| n as u32);
+            gpu.queue.write_texture(
+                self.light_field.as_image_copy(),
+                bytemuck::cast_slice(&field.texels),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(x * 4), rows_per_image: Some(y) },
+                wgpu::Extent3d { width: x, height: y, depth_or_array_layers: z },
+            );
+            self.light_shown = Some((field.id, field.origin));
+        }
+        let corner = field.origin.as_dvec3() - camera;
+        [corner.x as f32, corner.y as f32, corner.z as f32, 1.0]
     }
 }
 
@@ -429,11 +452,15 @@ pub struct Scene<'a> {
     pub wind: Vec3,
     /// Snow, ice and wetness on the ground, here and in each biome.
     pub ground: crate::season::Places,
-    /// Lit lantern voxels near the camera (world voxels), which light the ground around them.
-    /// Lanterns and fires: where each is, and how brightly it burns (1 for a lantern).
+    /// The lights that move or flicker hard (a lantern in the hand, campfires, festival
+    /// lanterns): where each is, and how brightly it burns (1 for a lantern). The four
+    /// nearest light what is about them. Those fixed in place are in `light`.
     pub lamps: &'a [(DVec3, f32)],
     /// Whether to draw light shafts (settings::Settings::shafts).
     pub shafts: bool,
+    /// The light of the sky and of fixed fires about the camera (light.rs), if it has
+    /// been worked out.
+    pub light: Option<&'a crate::light::Field>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -654,6 +681,10 @@ pub struct Renderer {
     start: std::time::Instant,
     /// Seconds to take the time as, in place of the real clock (see `screenshot`).
     pub clock: Option<f32>,
+    /// The field of light about the camera as a 3D texture (light.rs), and the field it
+    /// was last filled from: its id and corner.
+    light_field: wgpu::Texture,
+    light_shown: Option<(u64, glam::IVec3)>,
 }
 
 fn shader(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderModule {
@@ -815,6 +846,25 @@ impl Renderer {
             );
         }
         let cloud_view = cloud_tex.create_view(&Default::default());
+        // The field of light about the camera (light.rs): filtered, so that a face takes
+        // the light of the open voxels before it smoothly from one to the next.
+        let light_field = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("light field"),
+            size: wgpu::Extent3d { width: crate::light::SIZE[0] as u32, height: crate::light::SIZE[1] as u32, depth_or_array_layers: crate::light::SIZE[2] as u32 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let light_view = light_field.create_view(&Default::default());
+        let light_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("light field"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let scene_layout_bg = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene"),
             entries: &[
@@ -831,6 +881,13 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry {
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ..texture_entry(4, wgpu::TextureSampleType::Float { filterable: false }, wgpu::TextureViewDimension::D2)
+                },
+                texture_entry(5, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
                 },
             ],
         });
@@ -857,6 +914,14 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(&cloud_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&light_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&light_sampler),
                 },
             ],
         });
@@ -1663,6 +1728,8 @@ impl Renderer {
             stats: DrawStats::default(),
             start: std::time::Instant::now(),
             clock: None,
+            light_field,
+            light_shown: None,
         }
     }
 
@@ -1949,6 +2016,7 @@ impl Renderer {
             wind: v4(scene.wind, 0.0),
             lights: nearest_glows(scene.particles),
             lamps: nearest_lamps(scene.lamps, camera.pos),
+            light_field: self.show_light(gpu, scene.light, camera.pos),
             season: [env.date, scene.ground.here.snow, scene.ground.here.frozen, scene.ground.here.snowline],
             weather: [scene.ground.here.wet, scene.ground.here.highland, cloud_at.x, cloud_at.y],
             sky_glow: v4(env.sky_glow, env.glow),
@@ -2647,6 +2715,7 @@ pub fn screenshot(
     wind: Vec3,
     ground: crate::season::Places,
     lamps: &[(DVec3, f32)],
+    light: Option<&crate::light::Field>,
     // Drawn over each finished frame, as the map is in the game; with its text or not.
     hud: &mut dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView, bool),
 ) -> anyhow::Result<()> {
@@ -2708,6 +2777,7 @@ pub fn screenshot(
         ground,
         lamps,
         shafts,
+        light,
     };
     renderer.render(gpu, &mut encoder, &view, &scene);
     hud(&mut encoder, &view, true);
@@ -2792,7 +2862,7 @@ pub fn screenshot(
                 camera.yaw += 0.6 * dt;
             }
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let scene = Scene { camera: &camera, env: &env, terrain: streamer, far, impostors, particles, props, shades: &[], lamps, wind, ground, shafts };
+            let scene = Scene { camera: &camera, env: &env, terrain: streamer, far, impostors, particles, props, shades: &[], lamps, wind, ground, shafts, light };
             renderer.render(gpu, &mut encoder, &view, &scene);
             encoder.copy_texture_to_buffer(
                 target.as_image_copy(),
@@ -2825,7 +2895,7 @@ pub fn screenshot(
         for _ in 0..n {
             let t = std::time::Instant::now();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let scene = Scene { camera, env, terrain: streamer, far, impostors, particles, props, shades: &[], lamps, wind, ground, shafts };
+            let scene = Scene { camera, env, terrain: streamer, far, impostors, particles, props, shades: &[], lamps, wind, ground, shafts, light };
             renderer.render(gpu, &mut encoder, &view, &scene);
             hud(&mut encoder, &view, false);
             gpu.queue.submit([encoder.finish()]);

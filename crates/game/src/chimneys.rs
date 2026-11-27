@@ -77,7 +77,7 @@ pub fn rhythm(hour: f32) -> f32 {
 
 /// How much the chimney at `top` smokes at `hour`: the day's rhythm as its household keeps
 /// it, up to an hour early or late, and some fires always kept lower than others.
-fn smokes(top: DVec3, hour: f32) -> f32 {
+pub fn smokes(top: DVec3, hour: f32) -> f32 {
     let (x, z) = (top.x.floor() as i32, top.z.floor() as i32);
     let h = |k: u32| noise::unit(noise::hash2(0xc41_3e75 ^ k, x, z));
     let early = (h(1) - 0.5) * 2.0;
