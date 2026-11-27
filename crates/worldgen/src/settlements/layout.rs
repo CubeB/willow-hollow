@@ -924,14 +924,17 @@ impl<'a> Town<'a> {
         }
     }
 
-    /// Lays a lane along `pts` (about two voxels apart): worn `hw` either side, its
-    /// height the ground's smoothed and, for a sunken lane, `sink` voxels below it but at
-    /// its ends. It keeps out of water, off pads and kept ground, and inside the
-    /// settlement; where those break it, it is laid in pieces.
+    /// Lays a lane along `pts` (about two voxels apart): worn about `hw` either side
+    /// (see [`Self::lane_width`]), its height the ground's smoothed and, for a sunken
+    /// lane, `sink` voxels below it but at its ends. It keeps out of water, off pads and
+    /// kept ground, and inside the settlement; where those break it, it is laid in pieces.
     fn lay(&mut self, net: &mut Network, pts: Vec<Vec2>, hw: f32, sink: f32, way: Way) {
         if pts.len() < 10 {
             return;
         }
+        let hws: Vec<f32> = pts.iter().map(|p| self.lane_width(*p, hw)).collect();
+        // The widest it is anywhere, for what must stand clear of all of it.
+        let hw = hws.iter().copied().fold(hw, f32::max);
         let cols = sample(self.c, self.seed, &pts);
         let ok: Vec<bool> = pts
             .iter()
@@ -980,17 +983,30 @@ impl<'a> Town<'a> {
                     *h -= sink * (j.min(n - 1 - j) as f32 / 8.0).min(1.0);
                 }
             }
-            let points: Vec<TrailPoint> = run.iter().zip(&heights).map(|(p, &y)| TrailPoint { x: p.x, z: p.y, y, half_width: hw }).collect();
+            let hws = &hws[a..i];
+            let points: Vec<TrailPoint> = run.iter().zip(&heights).zip(hws).map(|((p, &y), &half_width)| TrailPoint { x: p.x, z: p.y, y, half_width }).collect();
             net.add_points(&points);
             net.lines.push(run.iter().step_by(8).copied().collect());
-            net.line_widths.push(vec![hw; run.len().div_ceil(8)]);
+            net.line_widths.push(hws.iter().step_by(8).copied().collect());
             for p in &points {
-                self.worn.add(Point { at: vec2(p.x, p.z), hw, y: p.y, door: false });
-                self.grid.disc(vec2(p.x, p.z), hw + 1.0, WAY);
+                self.worn.add(Point { at: vec2(p.x, p.z), hw: p.half_width, y: p.y, door: false });
+                self.grid.disc(vec2(p.x, p.z), p.half_width + 1.0, WAY);
             }
             self.layout.lanes.push(run.to_vec());
-            self.lanes.push(Lane { pts: run.to_vec(), hw: vec![hw; run.len()], way });
+            self.lanes.push(Lane { pts: run.to_vec(), hw: hws.to_vec(), way });
         }
+    }
+
+    /// How wide a lane of half-width `hw` is worn at `p` (#209): broad by the green,
+    /// where everyone's errands cross, and thinner toward the settlement's edge, and
+    /// swelling and pinching along the way as any path does. By the place alone, so two
+    /// lanes that meet are the same width where they do.
+    fn lane_width(&self, p: Vec2, hw: f32) -> f32 {
+        let (gr, r) = (self.green.radius, self.s.radius);
+        let out = ((p.distance(self.centre) - gr) / (r - gr).max(1.0)).clamp(0.0, 1.0);
+        let swell = perlin2(self.s.seed ^ 0x1a9f, p.x as f64 / m(7.0) as f64, p.y as f64 / m(7.0) as f64);
+        // Never as thin as the path to a door, which is told from a lane by its width.
+        (hw * (1.25 - 0.45 * out + 0.25 * swell).clamp(0.7, 1.5)).max(DOOR_PATH + 0.1)
     }
 
     /// The buildings the settlement has, from its facts: the special buildings its kind
@@ -1508,6 +1524,7 @@ impl<'a> Town<'a> {
 
     /// A worn path from each door out to its lane.
     fn door_paths(&mut self, net: &mut Network) {
+        let posts = self.gate_posts();
         for i in 0..self.raised.len() {
             let Raised { lot, spot, origin, .. } = &self.raised[i];
             let (b, t) = (&lot.b, spot.turns);
@@ -1526,7 +1543,8 @@ impl<'a> Town<'a> {
             };
             // The first it can reach without crossing another plot.
             let own = |d: &Disc| d.owner == Some(i) || d.y.is_none() || d.at == self.centre;
-            let clear = |pts: &[Vec2]| !pts.iter().any(|p| self.discs.iter().any(|d| !own(d) && d.at.distance(*p) < d.r - 0.5));
+            // Nor through the post of a gate, which stands at the very edge of its ground.
+            let clear = |pts: &[Vec2]| !pts.iter().any(|p| self.discs.iter().any(|d| !own(d) && d.at.distance(*p) < d.r - 0.5) || posts.iter().any(|q| q.distance(*p) < DOOR_PATH + 1.0));
             let Some((to, pts)) = targets.iter().map(|&to| (to, route::resample(&[step, start, to]))).find(|(to, pts)| to.distance(start) >= 1.0 && clear(pts)) else {
                 continue;
             };

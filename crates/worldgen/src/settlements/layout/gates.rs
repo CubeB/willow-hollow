@@ -433,6 +433,17 @@ impl Town<'_> {
 
     /// Builds every gate kept for, but any a door's path has since come through the
     /// posts of, with the short wings either side of a town's gate.
+    /// Where the posts of the gates kept so far stand, at walking height: the middle of
+    /// each column. A door's path goes round them (#209), since a gate with a path worn
+    /// through a post is not raised.
+    pub(super) fn gate_posts(&self) -> Vec<Vec2> {
+        self.edge
+            .gates
+            .iter()
+            .flat_map(|(built, g)| standing(&built.building).into_iter().map(move |q| world(IVec3::new(g.origin.x, 0, g.origin.z), q, g.turns).as_vec2() + 0.5))
+            .collect()
+    }
+
     pub(super) fn raise_gates(&mut self, net: &mut Network, fin: &Sampler) {
         for (built, g) in std::mem::take(&mut self.edge.gates) {
             let b = &built.building;

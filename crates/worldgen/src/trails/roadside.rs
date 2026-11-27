@@ -455,7 +455,12 @@ mod tests {
             assert!(d > paved.half_width, "{kind:?} at {at} stands on the trail");
             if near.half_width > 0.0 {
                 match kind {
-                    Marker::Milestone | Marker::Bench => assert!(near.half_width >= m(0.5), "{kind:?} on a trail {} wide", near.half_width),
+                    // By a main route, whatever lesser path passes nearer still: the path
+                    // to a door in a settlement, or a minor path leaving the trail (#209).
+                    Marker::Milestone | Marker::Bench => {
+                        let widest = all.iter().filter(|p| glam::vec2(p.x, p.z).distance(q) < m(3.2)).map(|p| p.half_width).fold(0.0, f32::max);
+                        assert!(widest >= m(0.5), "{kind:?} at {at} on a trail {widest} wide")
+                    }
                     Marker::Waymark | Marker::Cairn => assert!(near.half_width < m(0.8), "{kind:?} on a trail {} wide", near.half_width),
                 }
             }

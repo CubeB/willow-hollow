@@ -482,3 +482,130 @@ fn ruins_stand_off_the_trails() {
     }
     assert!(ruins > 0, "no ruins to test");
 }
+
+#[test]
+fn a_few_roads_more_lanes_and_many_footpaths() {
+    // #209: the busiest ways are the fewest. By length, the roads are well under the
+    // tracks, and the footpaths and traces together are more than either, before the
+    // minor paths that leave them are counted at all.
+    use crate::trails::build::{TrailClass, class_of};
+    let mut km = [0.0f32; 4];
+    for seed in 1..=3 {
+        let w = GameWorld::with_config(seed, SimConfig { size: 256 });
+        let c = w.continent(0, 0);
+        for (line, widths) in c.trails.lines.iter().zip(&c.trails.line_widths) {
+            for (pair, &width) in line.windows(2).zip(widths) {
+                let class = match class_of(width) {
+                    TrailClass::Trace => 0,
+                    TrailClass::Footpath => 1,
+                    TrailClass::Track => 2,
+                    TrailClass::Road => 3,
+                };
+                km[class] += (pair[1] - pair[0]).length() / crate::scale::m(1000.0);
+            }
+        }
+    }
+    println!("trace {:.1} km, footpath {:.1}, track {:.1}, road {:.1}", km[0], km[1], km[2], km[3]);
+    assert!(km[3] > 0.5, "no roads at all: {km:?}");
+    assert!(km[3] * 2.0 < km[2], "as much road as track: {km:?}");
+    assert!(km[0] + km[1] > km[2], "more track than footpath: {km:?}");
+}
+
+#[test]
+fn a_trail_is_not_one_width_for_long() {
+    // #209: along a trail of some length the worn width swells and pinches, with the
+    // woods, the meetings of ways and the feet themselves.
+    let w = world();
+    let c = w.continent(0, 0);
+    let (mut varied, mut long) = (0, 0);
+    for widths in c.trails.line_widths.iter().filter(|l| l.len() >= 60) {
+        long += 1;
+        let (lo, hi) = widths.iter().fold((f32::MAX, 0.0f32), |(lo, hi), &w| (lo.min(w), hi.max(w)));
+        if hi > lo * 1.25 {
+            varied += 1;
+        }
+    }
+    println!("{varied} of {long} long trails vary in width by a quarter or more");
+    assert!(long > 10);
+    assert!(varied * 10 >= long * 8, "only {varied} of {long} long trails vary in width");
+}
+
+#[test]
+fn minor_paths_leave_the_trails_and_give_out() {
+    // #209: many short faint paths fork off the trails. Each leaves a trail, keeps out of
+    // the settlements and off the water, and is worn less and less until it is gone.
+    let w = world();
+    let c = w.continent(0, 0);
+    let net = &c.trails;
+    let km: f32 = net.byways.iter().flat_map(|l| l.windows(2)).map(|p| (p[1] - p[0]).length()).sum::<f32>() / crate::scale::m(1000.0);
+    println!("{} minor paths, {km:.1} km", net.byways.len());
+    assert!(net.byways.len() >= 12, "only {} minor paths", net.byways.len());
+    let on_trail: Vec<glam::Vec2> = net.lines.iter().flatten().copied().collect();
+    let (mut first_half, mut second_half) = (0.0f32, 0.0f32);
+    for line in &net.byways {
+        let start = line[0];
+        let near = on_trail.iter().map(|p| p.distance(start)).fold(f32::MAX, f32::min);
+        assert!(near < crate::scale::m(8.0), "a minor path starts {near} voxels from any trail, at {start}");
+        for p in line {
+            assert!(net.settlements.iter().all(|s| s.at().distance(*p) > s.radius), "a minor path runs into a settlement at {p}");
+            let col = w.column(p.x as i32, p.y as i32);
+            assert!(col.water_surface().is_none(), "a minor path runs into water at {p}");
+        }
+        // How much of each half of it is worn.
+        let worn = |pts: &[glam::Vec2]| pts.iter().filter(|p| w.column(p.x as i32, p.y as i32).cover == Cover::Trail).count() as f32 / pts.len().max(1) as f32;
+        first_half += worn(&line[..line.len() / 2]);
+        second_half += worn(&line[line.len() / 2..]);
+    }
+    println!("worn: {:.2} of their first halves, {:.2} of their second", first_half / net.byways.len() as f32, second_half / net.byways.len() as f32);
+    assert!(first_half > second_half * 1.2, "minor paths do not fade: {first_half} then {second_half}");
+}
+
+#[test]
+fn the_line_kept_of_a_trail_follows_its_bends() {
+    // #209: travellers walk the lines, so a line must not cut across a zigzag.
+    use crate::trails::build::line_steps;
+    let straight: Vec<glam::Vec2> = (0..100).map(|i| glam::vec2(i as f32 * 2.0, 0.0)).collect();
+    assert_eq!(line_steps(&straight), (0..100).step_by(8).collect::<Vec<_>>(), "a straight trail keeps every eighth point");
+    let zigzag: Vec<glam::Vec2> = (0..400).map(|i| glam::vec2(i as f32 * 1.2, 22.0 * (i as f32 / 46.0 * std::f32::consts::TAU).sin())).collect();
+    let kept = line_steps(&zigzag);
+    assert!(kept.len() > 400 / 8, "no more points kept round the bends");
+    for pair in kept.windows(2) {
+        let (a, b) = (zigzag[pair[0]], zigzag[pair[1]]);
+        for p in &zigzag[pair[0]..pair[1]] {
+            let off = (*p - a).perp_dot(b - a).abs() / (b - a).length();
+            assert!(off < 1.5, "the line cuts {off} voxels inside the trail");
+        }
+    }
+}
+
+/// Where to look at the paths (#209): the minor paths, and the zigzags of steep climbs,
+/// as places to stand and the way to face, for `--over` and `--look`. Run with
+/// `PATHS_SEED=1 cargo test --profile fast -p worldgen --lib trails::tests::where_the_paths_go -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn where_the_paths_go() {
+    let seed = std::env::var("PATHS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let w = GameWorld::new(seed);
+    let c = w.continent(0, 0);
+    let net = &c.trails;
+    let yaw = |d: glam::Vec2| d.y.atan2(d.x).to_degrees().round();
+    let km: f32 = net.byways.iter().flat_map(|l| l.windows(2)).map(|p| (p[1] - p[0]).length()).sum::<f32>() / crate::scale::m(1000.0);
+    println!("{} minor paths, {km:.1} km of them", net.byways.len());
+    for line in net.byways.iter().filter(|l| l.len() >= 12).take(40) {
+        let d = (line[line.len() - 1] - line[0]).normalize_or_zero();
+        println!("minor path of {} points: --over {:.0},{:.0},16 --look {},-28", line.len(), line[0].x - d.x * 20.0, line[0].y - d.y * 20.0, yaw(d));
+    }
+    let mut seen = 0;
+    for line in &net.lines {
+        let mut k = 6;
+        while k + 6 < line.len() && seen < 40 {
+            let (a, b) = (line[k] - line[k - 6], line[k + 6] - line[k]);
+            if a.normalize_or_zero().dot(b.normalize_or_zero()) < -0.2 {
+                println!("zigzag: --over {:.0},{:.0},50 --look 0,-50", line[k].x - 30.0, line[k].y);
+                seen += 1;
+                k += 40;
+            }
+            k += 1;
+        }
+    }
+}

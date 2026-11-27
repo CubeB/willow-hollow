@@ -131,6 +131,9 @@ pub struct Worn {
     /// points lie 0.8 m apart, so the columns nearest each one make a strip across the
     /// trail: a board, a stone, a step.
     pub point: u32,
+    /// Noise smooth over a few metres, 0 to 1, by which the tread changes along the way
+    /// (see `trails::tread::grain`): stones show where it is low, the wet lies where high.
+    pub grain: f32,
 }
 
 impl Column {
@@ -1029,7 +1032,7 @@ impl<'a> Sampler<'a> {
             let w = shoulder_weight(t, *ground, d) * guard;
             if w > 0.0 {
                 *ground += (t.y - *ground) * w;
-                let ragged = (unit(hash2(self.world_seed ^ 0x7a11, lx, lz)) - 0.5) * m(0.72);
+                let ragged = crate::trails::tread::edge(self.world_seed, p, lx, lz, t.half_width);
                 if d < t.half_width + ragged && guard > 0.5 && matches!(*cover, Cover::Land | Cover::Beach | Cover::Bank | Cover::Scree | Cover::Cliff) {
                     let dir = second.map_or(Vec2::X, |(_, u)| vec2(u.x - t.x, u.z - t.z).normalize_or(Vec2::X));
                     worn = Some(Worn {
@@ -1039,6 +1042,7 @@ impl<'a> Sampler<'a> {
                         offset: d,
                         dir,
                         point: hash2(self.world_seed ^ 0x7a12, (t.x * 4.0) as i32, (t.z * 4.0) as i32),
+                        grain: crate::trails::tread::grain(self.world_seed, p),
                     });
                     *cover = Cover::Trail;
                 }
@@ -1081,6 +1085,7 @@ impl<'a> Sampler<'a> {
                     offset: half_width * 0.5,
                     dir: Vec2::X,
                     point: hash2(self.world_seed ^ 0x7a12, lx, lz),
+                    grain: crate::trails::tread::grain(self.world_seed, p),
                 });
                 *cover = Cover::Trail;
             }

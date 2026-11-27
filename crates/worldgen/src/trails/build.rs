@@ -33,10 +33,14 @@ const SIGNPOST: Vec2 = Vec2::splat(m(2.4));
 /// Half-width of the worn strip by the traffic a trail carries: (traffic, metres). A
 /// remote trace is a single broken line, a footpath a narrow one, a track a broad firm
 /// strip, and a road between busy places wider still. Widths blend between these.
-/// Landmarks alone bring well-used trails up to tracks. Settlements, whose trips count
-/// many times more, wear the ways between villages into broad tracks, and only the
-/// busiest of all, the trunk carrying the trips between towns, into a road.
-const WIDTHS: [(f32, f32); 5] = [(5.0, 0.25), (20.0, 0.55), (90.0, 0.95), (1000.0, 1.25), (4000.0, 1.6)];
+/// Landmarks alone bring well-used trails up to footpaths. Settlements, whose trips
+/// count many times more, wear the ways between villages into tracks, and only the
+/// busiest of all, the trunk carrying the trips between towns, into a road. Set so that
+/// by length the roads are few, the tracks more, and the footpaths and traces the most
+/// (#209): on world 1, about 9 km of road, 53 of track, 54 of footpath and 16 of trace,
+/// with 21 km of minor paths besides (see `Layer::fork`). What a trail is worn to at
+/// any one place then varies about this (see `Layer::vary`).
+const WIDTHS: [(f32, f32); 5] = [(5.0, 0.25), (60.0, 0.55), (600.0, 0.95), (1500.0, 1.25), (8000.0, 1.6)];
 /// Narrower than this, a trail is a trace that comes and goes.
 const TRACE: f32 = m(0.4);
 /// Trails at least this wide get lanterns.
@@ -67,6 +71,91 @@ const AT_JUNCTION: f32 = m(12.0);
 /// No lantern this close to one on another trail, nor at a junction this close to any.
 pub(crate) const LANTERN_CLEAR: f32 = m(9.0);
 pub(crate) const JUNCTION_CLEAR: f32 = m(16.0);
+
+/// The widest a trail is worn, whatever is added to what its traffic calls for: no wider
+/// than the busiest road, which is what plots, gates and quarries leave room for.
+const WIDEST: f32 = m(1.6);
+/// How far out from a settlement's edge the ways to it are trodden wider.
+const TOWN_WEAR: f32 = m(160.0);
+/// The least half-width of a way where it comes in to a settlement: a good footpath.
+const TOWN_LEAST: f32 = m(0.7);
+/// Grade along a trail over which it takes to zigzags, from none to their full swing.
+const CLIMB: (f32, f32) = (0.2, 0.34);
+/// How far a zigzag swings to either side of the line climbed, in voxels, and the trail
+/// steps in one swing there and back. Long enough that the line kept for maps and
+/// travellers still follows it.
+const ZIGZAG: f32 = m(9.0);
+const ZIG_STEPS: f32 = 46.0;
+/// How far a line kept for maps and travellers may cut inside the trail's own bends.
+const LINE_SLACK: f32 = 0.75;
+/// Trail steps between the minor paths that leave a way: the least, and how many more
+/// there may be.
+const FORK_GAP: (u32, u32) = (140, 360);
+/// How near another way a minor path may come before it stops, and how far it keeps
+/// from a settlement's edge: out of the country it works, where every way is one its
+/// people keep and a field, a quarry's track or a logging camp may be laid to it.
+const FORK_CLEAR: f32 = m(8.0);
+const FORK_TOWN: f32 = m(400.0);
+/// How far from the middle of a ruin a minor path stops: nobody goes there.
+const RUIN_SHY: f32 = m(80.0);
+
+/// The squares the places a trail takes note of as it is laid are filed in, in voxels.
+const SPOT: f32 = m(32.0);
+
+fn spot(p: Vec2) -> (i32, i32) {
+    ((p.x / SPOT).floor() as i32, (p.y / SPOT).floor() as i32)
+}
+
+/// `points` filed by the square each lies in.
+fn filed(points: impl Iterator<Item = Vec2>) -> HashMap<(i32, i32), Vec<Vec2>> {
+    let mut out: HashMap<(i32, i32), Vec<Vec2>> = HashMap::new();
+    for p in points {
+        out.entry(spot(p)).or_default().push(p);
+    }
+    out
+}
+
+/// How far `p` is from the nearest of the points `file` holds, if one lies within `r`
+/// (which is no more than [`SPOT`]).
+fn nearest_filed(file: &HashMap<(i32, i32), Vec<Vec2>>, p: Vec2, r: f32) -> Option<f32> {
+    let (sx, sz) = spot(p);
+    let mut best = r * r;
+    let mut found = false;
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            for q in file.get(&(sx + dx, sz + dz)).into_iter().flatten() {
+                let d2 = q.distance_squared(p);
+                if d2 < best {
+                    (best, found) = (d2, true);
+                }
+            }
+        }
+    }
+    found.then(|| best.sqrt())
+}
+
+/// Which of a trail's points make the line kept for maps and for travellers to follow:
+/// every eighth, and more of them round a bend too tight for that to follow, so that
+/// whoever walks the line stays on the trail.
+pub(crate) fn line_steps(pts: &[Vec2]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(pts.len() / 8 + 1);
+    let mut i = 0;
+    while i < pts.len() {
+        out.push(i);
+        let mut step = 8;
+        while step > 2 {
+            let j = (i + step).min(pts.len() - 1);
+            let ab = pts[j] - pts[i];
+            let off = pts[i..j].iter().map(|p| (*p - pts[i]).perp_dot(ab).abs()).fold(0.0, f32::max) / ab.length().max(1e-3);
+            if off <= LINE_SLACK {
+                break;
+            }
+            step /= 2;
+        }
+        i += step;
+    }
+    out
+}
 
 /// Quarter turns that best point a model's +X along `d`.
 pub(crate) fn turns_toward(d: Vec2) -> u32 {
@@ -1392,6 +1481,14 @@ struct Layer<'a> {
     /// Buildings trails stop short of: the middle and the radius of the worn way round
     /// it, which takes walkers on to the door.
     trims: Vec<(Vec2, f32)>,
+    /// Where one trail meets another, filed by square (see [`filed`]): known once every
+    /// trail is routed. The ground is trodden wider there, and a trail's bends leave
+    /// the meeting where it was routed.
+    junctions: HashMap<(i32, i32), Vec<Vec2>>,
+    /// The middle of each settlement and how far it reaches.
+    towns: Vec<(Vec2, f32)>,
+    /// The middle of each ruin, which no worn path goes near.
+    ruins: Vec<Vec2>,
 }
 
 impl Layer<'_> {
@@ -1412,19 +1509,19 @@ impl Layer<'_> {
         let widths: Vec<f32> = (0..pts.len()).map(|i| widths[i * widths.len() / pts.len()]).collect();
         let mut cols = sample(self.c, self.seed, &pts);
         let traffic = widths;
-        let widths = narrow_high(&traffic, &cols);
         let runs = wet_runs(&cols);
 
         // Water too wide to bridge ends the trail on each side of it.
         if let Some(&(s, e)) = runs.iter().find(|&&(s, e)| e - s + 1 > MAX_SPAN) {
             if s > 8 {
-                self.lay(pts[..s - 6].to_vec(), &widths[..s - 6], start_y, None, salt.wrapping_add(11), net);
+                self.lay(pts[..s - 6].to_vec(), &traffic[..s - 6], start_y, None, salt.wrapping_add(11), net);
             }
             if e + 8 < pts.len() {
-                self.lay(pts[e + 6..].to_vec(), &widths[e + 6..], None, end_y, salt.wrapping_add(23), net);
+                self.lay(pts[e + 6..].to_vec(), &traffic[e + 6..], None, end_y, salt.wrapping_add(23), net);
             }
             return;
         }
+        let widths = narrow_high(&self.vary(&pts, &cols, &traffic, &runs, salt), &cols);
 
         let mut rng = Rng::new(hash2(self.c.desc.seed ^ 0xb71d, salt as i32, pts.len() as i32));
         // (start, end) of sample ranges carried by a bridge.
@@ -1490,8 +1587,9 @@ impl Layer<'_> {
             })
             .collect();
         net.add_points(&points);
-        net.lines.push(pts.iter().step_by(8).copied().collect());
-        net.line_widths.push(widths.iter().step_by(8).copied().collect());
+        let line = line_steps(&pts);
+        net.lines.push(line.iter().map(|&i| pts[i]).collect());
+        net.line_widths.push(line.iter().map(|&i| widths[i]).collect());
         cols.truncate(pts.len());
         self.furnish(&pts, &widths, &heights, &worn, &cols, &carried, salt, net);
         // Milestones, benches, waymarks and cairns, held like a site's props until every
@@ -1540,9 +1638,227 @@ impl Layer<'_> {
         // Noise along the trail, so gaps are whole stretches, not single holes.
         let along = perlin2(self.c.desc.seed ^ 0x7ace ^ salt, i as f64 / 23.0, salt as f64 * 0.61) * 0.5 + 0.5;
         let faint = 1.0 - (w - widths_min()) / (TRACE - widths_min());
-        // Never at the very ends, where it meets a site or another trail.
-        let end = i.min(pts.len() - 1 - i) < 12;
+        // Never at the very ends, where it meets a site or another trail; but a path
+        // thinner than any traffic wears (a minor path giving out) does fade at its far end.
+        let end = i < 12 || (pts.len() - 1 - i < 12 && w >= widths_min());
         if !end && along < 0.15 + 0.35 * faint { 0.0 } else { w }
+    }
+
+    /// The half-width a trail is worn to along `pts`, from the `widths` its traffic
+    /// calls for, since no path is one width for long. It breathes along the way, wider
+    /// where feet spread and narrower where they keep to one line; it is narrow through
+    /// woods, where the trees hold it in; and it is trodden wide where people gather or
+    /// wait their turn: on the way in to a settlement, where trails meet, and at the
+    /// head of a bridge or a ford (`runs`). Eased along the way, so the width never steps.
+    fn vary(&self, pts: &[Vec2], cols: &[Column], widths: &[f32], runs: &[(usize, usize)], salt: u32) -> Vec<f32> {
+        use crate::biome::Biome::*;
+        let n = pts.len();
+        let seed = self.c.desc.seed ^ salt;
+        // (How many times its width, and the least it is worn to by a settlement.)
+        let by: Vec<(f32, f32)> = (0..n)
+            .map(|i| {
+                let p = pts[i];
+                let mut least = 0.0f32;
+                let mut f = 1.0
+                    + 0.3 * perlin2(seed ^ 0x71d7, i as f64 / 55.0, salt as f64 * 0.43)
+                    + 0.14 * perlin2(seed ^ 0x71d8, i as f64 / 21.0, salt as f64 * 0.29);
+                if matches!(cols[i].biome, OldGrowth | Rainforest | Deciduous | Woodland | BirchGrove | Taiga | SnowyPine | Mangrove) {
+                    f *= 0.74;
+                }
+                if let Some(d) = nearest_filed(&self.junctions, p, m(28.0)) {
+                    f *= 1.0 + 0.3 * (1.0 - smoothstep(m(6.0), m(28.0), d));
+                }
+                for &(at, r) in &self.towns {
+                    let d = at.distance(p);
+                    if d < r + TOWN_WEAR {
+                        // Whatever comes in to a place is well trodden by its own people.
+                        let near = 1.0 - smoothstep(r, r + TOWN_WEAR, d);
+                        f *= 1.0 + 0.4 * near;
+                        least = least.max(TOWN_LEAST * near);
+                    }
+                }
+                let to_water = runs.iter().map(|&(s, e)| if i < s { s - i } else { i.saturating_sub(e) }).min();
+                if let Some(k) = to_water.filter(|&k| k < 24) {
+                    f *= 1.0 + 0.3 * (1.0 - k as f32 / 24.0);
+                }
+                (f, least)
+            })
+            .collect();
+        const EASE: usize = 12;
+        (0..n)
+            .map(|i| {
+                let (lo, hi) = (i.saturating_sub(EASE), (i + EASE + 1).min(n));
+                let mean = |f: &dyn Fn(&(f32, f32)) -> f32| by[lo..hi].iter().map(f).sum::<f32>() / (hi - lo) as f32;
+                let w = (widths[i] * mean(&|b| b.0)).max(mean(&|b| b.1)).min(WIDEST.max(widths[i]));
+                // A path stays a path: thinner, but not thinned to a trace that comes and goes.
+                if widths[i] >= TRACE { w.max(TRACE) } else { w }
+            })
+            .collect()
+    }
+
+    /// Bends a way that has been routed and fitted to the ground as feet would have. A
+    /// path that few walk wanders: it goes round a tree, a boulder, a soft patch, in
+    /// bends a few paces across, where a road worn by carts runs nearly true (`busy` is
+    /// the traffic along it). And where the way climbs steeply it goes up in zigzags,
+    /// swinging out to either side of the line so that each leg crosses the slope
+    /// instead of taking it head on. It stays as routed at its ends, where other trails
+    /// meet it, through settlements, and wherever it is by water, where it was fitted to
+    /// the crossing; a bend that would take it into water or onto a river's bank is
+    /// given up.
+    fn bend(&self, pts: Vec<Vec2>, busy: &[f32], salt: u32) -> Vec<Vec2> {
+        let n = pts.len();
+        if n < 100 || busy.is_empty() {
+            return pts;
+        }
+        // The ground along it, every few steps.
+        const EVERY: usize = 4;
+        let at: Vec<usize> = (0..n).step_by(EVERY).collect();
+        let probes: Vec<Vec2> = at.iter().map(|&i| pts[i]).collect();
+        let cols = sample(self.c, self.seed, &probes);
+        let k = cols.len();
+        let ease = |v: &[f32], reach: usize| -> Vec<f32> {
+            (0..v.len())
+                .map(|j| {
+                    let (lo, hi) = (j.saturating_sub(reach), (j + reach + 1).min(v.len()));
+                    v[lo..hi].iter().sum::<f32>() / (hi - lo) as f32
+                })
+                .collect()
+        };
+        // How free the way is to bend at each probe, 0 to 1.
+        let wet: Vec<bool> = cols.iter().map(|c| is_wet(c) || c.river < m(6.0)).collect();
+        let free: Vec<f32> = (0..k)
+            .map(|j| {
+                let (i, p) = (at[j], pts[at[j]]);
+                if wet[j.saturating_sub(10)..(j + 11).min(k)].iter().any(|&w| w) {
+                    return 0.0;
+                }
+                let mut f = (i.min(n - 1 - i) as f32 / 48.0).min(1.0);
+                if let Some(d) = nearest_filed(&self.junctions, p, m(30.0)) {
+                    f *= smoothstep(m(8.0), m(30.0), d);
+                }
+                for &(c, r) in &self.towns {
+                    f *= smoothstep(r, r + m(40.0), c.distance(p));
+                }
+                f
+            })
+            .collect();
+        let free = ease(&free, 5);
+        // How steeply it climbs, 0 (no zigzags) to 1 (their full swing).
+        let steep: Vec<f32> = (0..k)
+            .map(|j| {
+                let (a, b) = (j.saturating_sub(6), (j + 6).min(k - 1));
+                let grade = (cols[b].ground - cols[a].ground).abs() / (((b - a).max(1) * EVERY) as f32 * OLD_VOXEL);
+                smoothstep(CLIMB.0, CLIMB.1, grade)
+            })
+            .collect();
+        let steep = ease(&steep, 5);
+        let seed = self.c.desc.seed ^ salt;
+        let phase = unit(hash2(seed, 0x51, 0xbac)) * std::f32::consts::TAU;
+        let between = |v: &[f32], i: usize| {
+            let (j, t) = (i / EVERY, (i % EVERY) as f32 / EVERY as f32);
+            v[j] + (v[(j + 1).min(k - 1)] - v[j]) * t
+        };
+        let mut off: Vec<f32> = (0..n)
+            .map(|i| {
+                let traffic = busy[i * busy.len() / n].max(1.0);
+                let wander = 1.0 - 0.75 * smoothstep(20f32.ln(), 1500f32.ln(), traffic.ln());
+                let bends = m(3.0) * perlin2(seed ^ 0xbe4d, i as f64 / 30.0, salt as f64 * 0.31) + m(1.1) * perlin2(seed ^ 0xbe4e, i as f64 / 12.0, salt as f64 * 0.53);
+                let zig = ZIGZAG * between(&steep, i) * (i as f32 / ZIG_STEPS * std::f32::consts::TAU + phase).sin();
+                between(&free, i) * (wander * bends + zig)
+            })
+            .collect();
+        if off.iter().all(|o| o.abs() < 0.5) {
+            return pts;
+        }
+        let normal = |i: usize| {
+            let t = (pts[(i + 3).min(n - 1)] - pts[i.saturating_sub(3)]).normalize_or_zero();
+            vec2(-t.y, t.x)
+        };
+        // Wherever a bend would take it into the wet, it keeps to the line it had.
+        let moved: Vec<usize> = (0..n).step_by(3).filter(|&i| off[i].abs() > 1.0).collect();
+        let there: Vec<Vec2> = moved.iter().map(|&i| pts[i] + normal(i) * off[i]).collect();
+        let mut hold = vec![1.0f32; n];
+        let mut held = false;
+        for (&i, col) in moved.iter().zip(&sample(self.c, self.seed, &there)) {
+            if is_wet(col) || col.river < m(2.4) || col.cover == Cover::Cliff {
+                hold[i.saturating_sub(40)..(i + 41).min(n)].fill(0.0);
+                held = true;
+            }
+        }
+        if held {
+            for (o, h) in off.iter_mut().zip(ease(&hold, 16)) {
+                // Squared, so the bend is well down before it reaches what stopped it.
+                *o *= h * h;
+            }
+        }
+        let control: Vec<Vec2> = (0..n).map(|i| pts[i] + normal(i) * off[i]).collect();
+        let mut out = route::resample(&control);
+        // Resampling can fall a fraction of a step short of the end.
+        if out.last().is_some_and(|p| p.distance(pts[n - 1]) > 0.5) {
+            out.push(pts[n - 1]);
+        }
+        out
+    }
+
+    /// A minor path off the way `pts` at its point `i`: the sort that leaves a trail for
+    /// a view, a pool, a patch of berries or nothing anyone remembers, and gives out. It
+    /// goes off at a slant and wanders on, fitted to the ground, until something stops
+    /// it: water, which it leads down to and ends at, a cliff or ground too steep,
+    /// another way (`taken`), a place (`pads`) or the country round a settlement.
+    /// Returns its points and the half-width at each: a footpath where it leaves, and
+    /// thinner and thinner until it is gone, unless it leads to water.
+    fn fork(&self, pts: &[Vec2], i: usize, salt: u32, taken: &HashMap<(i32, i32), Vec<Vec2>>, pads: &[Pad]) -> Option<(Vec<Vec2>, Vec<f32>)> {
+        let n = pts.len();
+        let seed = self.c.desc.seed ^ 0xf02c ^ salt;
+        let roll = |k: i32| unit(hash2(seed, i as i32, k));
+        let along = (pts[(i + 4).min(n - 1)] - pts[i.saturating_sub(4)]).normalize_or_zero();
+        if along == Vec2::ZERO || nearest_filed(&self.junctions, pts[i], m(30.0)).is_some() {
+            return None;
+        }
+        // Off at a slant to either side, forward or back along the way.
+        let turn = (0.6 + 0.7 * roll(1)) * if roll(0) < 0.5 { 1.0 } else { -1.0 };
+        let dir = Vec2::from_angle(turn).rotate(if roll(2) < 0.5 { along } else { -along });
+        let across = vec2(-dir.y, dir.x);
+        let len = m(40.0) + m(150.0) * roll(3) * roll(3);
+        let control: Vec<Vec2> = (0..=5)
+            .map(|k| {
+                let f = k as f32 / 5.0;
+                let sway = perlin2(seed, f as f64 * 2.3, i as f64 * 0.37) * 0.3 * len * f;
+                pts[i] + dir * (len * f) + across * sway
+            })
+            .collect();
+        let line = fit(self.c, self.seed, &route::resample(&control));
+        let cols = sample(self.c, self.seed, &line);
+        let mut stop = line.len();
+        let mut to_water = false;
+        for (k, (p, col)) in line.iter().zip(&cols).enumerate() {
+            if is_wet(col) || col.river < m(1.6) {
+                (stop, to_water) = (k, true);
+                break;
+            }
+            let blocked = !matches!(col.cover, Cover::Land | Cover::Bank | Cover::Beach | Cover::Scree | Cover::Dune | Cover::Shingle)
+                || (k >= 30 && nearest_filed(taken, *p, FORK_CLEAR).is_some())
+                || self.towns.iter().any(|&(c, r)| c.distance(*p) < r + FORK_TOWN)
+                || pads.iter().any(|q| vec2(q.x, q.z).distance(*p) < q.radius + m(8.0))
+                || self.ruins.iter().any(|q| q.distance(*p) < RUIN_SHY)
+                || (k >= 4 && (col.ground - cols[k - 4].ground).abs() > 4.0 * OLD_VOXEL * 0.6);
+            if blocked {
+                stop = k;
+                break;
+            }
+        }
+        let keep = stop.saturating_sub(3);
+        if keep < 36 {
+            return None;
+        }
+        let widths = (0..keep)
+            .map(|k| {
+                let f = k as f32 / (keep - 1) as f32;
+                let end = if to_water { m(0.34) } else { widths_min() * 0.5 };
+                m(0.48) + (end - m(0.48)) * f.powf(0.9)
+            })
+            .collect();
+        Some((line[..keep].to_vec(), widths))
     }
 
     /// Lanterns along the way: at bridge heads, where trails meet and on the approach to
@@ -1699,9 +2015,12 @@ pub fn build(c: &Continent, world_seed: u32) -> Network {
     let heights: Vec<i32> = net.sites.iter().map(|s| s.y).chain(net.settlements.iter().map(|s| s.y)).collect();
 
     let ruin = |k: usize| k < first && net.sites[k].kind == Landmark::Ruins;
-    let layer = Layer {
+    let mut layer = Layer {
         c,
         seed: world_seed,
+        junctions: HashMap::new(),
+        towns: net.settlements.iter().map(|s| (s.at(), s.radius)).collect(),
+        ruins: at.iter().enumerate().filter(|&(k, _)| ruin(k)).map(|(_, &(x, z, _))| vec2(x, z)).collect(),
         // Nobody lights the way to a ruin.
         site_points: at.iter().enumerate().filter(|&(k, _)| !ruin(k)).map(|(_, &(x, z, _))| vec2(x, z)).collect(),
         trims: land_sites
@@ -1815,6 +2134,7 @@ pub fn build(c: &Continent, world_seed: u32) -> Network {
     // which need not be the cell it was chosen by.
     let site_cells: Vec<(usize, f32)> = at.iter().zip(&importance).map(|(&(x, z, _), &w)| (cell_of(x, z), w)).collect();
     let traffic = traffic(c, &router.used, &site_cells);
+    layer.junctions = filed(net.junctions.iter().copied());
     let mut stretches = Vec::with_capacity(pending.len());
     // Where each trail comes in to each site, and how busy it is there.
     let mut arrivals: Vec<Vec<(Vec2, f32)>> = vec![Vec::new(); at.len()];
@@ -1828,6 +2148,9 @@ pub fn build(c: &Continent, world_seed: u32) -> Network {
         let busy: Vec<f32> = (0..cells_here.len())
             .map(|k| cells_here[k.saturating_sub(1)..(k + 2).min(cells_here.len())].iter().map(|&i| traffic[i as usize]).fold(0.0, f32::max))
             .collect();
+        // Now it is known how much each way is walked, it takes its bends: the wandering
+        // of a path few use, and the zigzags of a steep climb.
+        let pts = layer.bend(pts, &busy, id);
         let raw: Vec<f32> = (0..pts.len()).map(|k| busy[k * busy.len() / pts.len()]).collect();
         const BLEND: usize = 40;
         let widths: Vec<f32> = (0..raw.len())
@@ -1929,6 +2252,30 @@ pub fn build(c: &Continent, world_seed: u32) -> Network {
         }
     }
 
+    // The minor paths that leave the ways and give out: many, short and faint. Each
+    // keeps clear of every way routed and of the minor paths before it.
+    let mut forks = Vec::new();
+    {
+        let every = |pts: &[Vec2]| pts.iter().step_by(3).copied().collect::<Vec<Vec2>>();
+        let mut taken = filed(
+            stretches.iter().flat_map(|s| every(&s.0)).chain(spurs.iter().flat_map(|s| every(&s.0))).chain(ruin_paths.iter().flat_map(|s| every(&s.0))),
+        );
+        for (pts, widths, _, _, id) in &stretches {
+            let mut i = 50 + (hash2(c.desc.seed ^ 0xf02a, *id as i32, 0) % FORK_GAP.1) as usize;
+            while i + 50 < pts.len() {
+                if widths[i] >= TRACE
+                    && let Some(fork) = layer.fork(pts, i, *id, &taken, &net.pads)
+                {
+                    for p in every(&fork.0) {
+                        taken.entry(spot(p)).or_default().push(p);
+                    }
+                    forks.push(fork);
+                }
+                i += (FORK_GAP.0 + hash2(c.desc.seed ^ 0xf02b, *id as i32, i as i32) % FORK_GAP.1) as usize;
+            }
+        }
+    }
+
     // The ways a settlement's lanes follow, kept before they are laid.
     let ways: Vec<(Vec<Vec2>, Vec<f32>)> = stretches
         .iter()
@@ -1945,9 +2292,20 @@ pub fn build(c: &Continent, world_seed: u32) -> Network {
         layer.lay(pts, &widths, Some(y), None, next_id + k as u32, &mut net);
     }
     // The ways out to the towers: as narrow as a trail is worn, so they come and go.
+    let after_ruins = after + ruin_paths.len() as u32;
     for (k, (pts, y)) in ruin_paths.into_iter().enumerate() {
         let widths = vec![widths_min(); pts.len()];
         layer.lay(pts, &widths, None, Some(y), after + k as u32, &mut net);
+    }
+    // The minor paths. They are on no map and no traveller keeps to one, so they are
+    // not among the lines, and nobody has set a waymark by one.
+    for (k, (pts, widths)) in forks.into_iter().enumerate() {
+        let (lines, markers) = (net.lines.len(), net.held_markers.len());
+        layer.lay(pts, &widths, None, None, after_ruins + k as u32, &mut net);
+        let laid: Vec<Vec<Vec2>> = net.lines.drain(lines..).collect();
+        net.byways.extend(laid);
+        net.line_widths.truncate(lines);
+        net.held_markers.truncate(markers);
     }
 
     // Each settlement's lanes, plots and buildings, now the trails that arrive are down.

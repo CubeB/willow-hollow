@@ -353,7 +353,7 @@ impl WornRing {
             return None;
         }
         let half_width = m(0.6);
-        Some(Worn { under, slope, half_width, offset: half_width * 0.5, dir: Vec2::X, point: hash2(seed ^ 0x7a12, lx, lz) })
+        Some(Worn { under, slope, half_width, offset: half_width * 0.5, dir: Vec2::X, point: hash2(seed ^ 0x7a12, lx, lz), grain: crate::trails::tread::grain(seed, p) })
     }
 
     /// Furthest from the middle of the trunk that it wears anything.

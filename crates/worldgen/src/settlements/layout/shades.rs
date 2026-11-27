@@ -238,6 +238,11 @@ impl Town<'_> {
                 }
             }
         }
+        // And the lanterns along these lanes, which are held back until every way is
+        // worn and so are not stamped yet: no shade is hung on to a lamp (#209).
+        for (_, voxels, _) in &net.held_lanterns {
+            out.extend(voxels.iter().filter(|(q, v)| *v != AIR && (y0..=y1).contains(&q.y) && q.x >= lo.x && q.x <= hi.x && q.z >= lo.y && q.z <= hi.y).map(|&(q, _)| q));
+        }
         out
     }
 

@@ -3,7 +3,10 @@
 //! After a continent has been simulated, sites are chosen from its map and joined by a
 //! sparse network of paths (following the RoadWeaver method: best-first routing with
 //! quadratic height cost, simplified, relaxed and splined, with a slope-clamped height
-//! profile). The result is stored with the continent and consulted in two ways: the
+//! profile). Once the traffic on each trail is known it is given the bends feet would
+//! have worn (the wandering of a little-used path, zigzags up a steep climb), a width
+//! that varies along it, and minor paths that leave it and give out (#209; see
+//! `build::Layer`). The result is stored with the continent and consulted in two ways: the
 //! surface sampler levels and paves the ground along trails, and chunk generation
 //! stamps the structures (landmarks, bridges, lanterns) that overlap each column.
 
@@ -297,6 +300,10 @@ pub struct Network {
     pub lines: Vec<Vec<Vec2>>,
     /// The half-width its traffic gives each trail at each point of `lines`.
     pub line_widths: Vec<Vec<f32>>,
+    /// The minor paths that leave the trails and give out (#209), each as a line from
+    /// where it leaves. They are worn into the ground as the trails are, but are on no
+    /// map and join nothing, so they are kept apart from `lines`.
+    pub byways: Vec<Vec<Vec2>>,
     /// Every lantern set beside a trail, in the order they were placed.
     pub lanterns: Vec<TrailLantern>,
     /// The name of every place on the continent, landmarks and natural features alike.

@@ -10,6 +10,11 @@
 //! woods. Where a used path climbs steeply, each step of the voxel ground is edged with
 //! a log or a stone, so it reads as a flight of rough steps.
 //!
+//! No tread is even or has a border (#209). Its edge swells, pinches and frays (see
+//! [`edge`]), the ground cover comes back in from the sides and, in stretches, right
+//! across; stones show where the soil is thin and mud lies in the soft places of level
+//! ground and by streams (see [`grain`]).
+//!
 //! Everything here is decided by the column, its neighbours and the world position, so
 //! chunks agree at their borders.
 
@@ -22,7 +27,7 @@ use super::build::{TrailClass, class_of};
 use crate::{
     biome::Biome,
     materials as mat,
-    noise::{hash2, perlin2},
+    noise::{hash2, perlin2, unit},
     scale::{m, m64},
     surface::{Column, Cover, Worn},
 };
@@ -92,33 +97,74 @@ pub fn tread(col: &Column, w: &Worn, patch: f32) -> Tread {
     }
 }
 
+/// How far past its half-width the tread of a trail reaches at the continent-local
+/// column `(lx, lz)`, whose middle is `p` (less than nothing where it stops short). A
+/// path is not a ribbon: it swells and pinches over a few paces as feet spread out or
+/// keep to one line, its edge frays voxel by voxel, and here and there a bare scuff
+/// lies out in the grass beside it. All by the place alone, so chunks agree.
+pub fn edge(seed: u32, p: glam::Vec2, lx: i32, lz: i32, half_width: f32) -> f32 {
+    let swell = perlin2(seed ^ 0xed6e, p.x as f64 / m64(3.6), p.y as f64 / m64(3.6)) * (0.45 * half_width).clamp(0.3, 1.4);
+    let fray = (unit(hash2(seed ^ 0x7a11, lx, lz)) - 0.5) * m(0.72);
+    let scuff = if hash2(seed ^ 0x5c0f, lx, lz) % 16 == 0 { m(0.4) + 0.3 * half_width } else { 0.0 };
+    swell + fray + scuff
+}
+
+/// Noise that varies smoothly over a few metres, 0 to 1, apart from the ground's own
+/// patches: by it a trail's tread changes along the way, stony here and soft there (see
+/// [`Worn::grain`]). `p` is continent-local.
+pub fn grain(seed: u32, p: glam::Vec2) -> f32 {
+    perlin2(seed ^ 0x67a1, p.x as f64 / m64(5.6), p.y as f64 / m64(5.6)) * 0.5 + 0.5
+}
+
 /// The surface voxel of a trail column and the layer under it. `roll` is per-voxel
 /// noise and `patch` smooth noise over several voxels (as for any other ground).
 pub fn surface(col: &Column, roll: f32, patch: f32) -> (Voxel, Voxel) {
     let Some(w) = col.worn else { return (mat::PATH_DIRT, mat::DIRT) };
+    // Two more rolls from the one, for choices that should not go together.
+    let rolls = [roll, (roll * 7.31 + 0.137).fract(), (roll * 53.7 + 0.71).fract()];
+    rolled(col, &w, rolls, patch)
+}
+
+/// [`surface`] with its three rolls given: the mix of the tread, whether the ground
+/// cover has come back, and the odd stone or puddle.
+fn rolled(col: &Column, w: &Worn, [roll, back, odd]: [f32; 3], patch: f32) -> (Voxel, Voxel) {
     let cover = mat::ground_cover(col.biome);
     let class = class_of(w.half_width);
     // 0 on a busy track, 1 on the faintest trace.
     let faint = 1.0 - smoothstep(m(0.3), m(0.95), w.half_width);
-    // 0 on the centreline, 1 at the worn edge (a little beyond it, where it is ragged).
+    // 0 on the centreline, 1 at the worn edge (more beyond it, where it is ragged).
     // A path a voxel or two wide is all edge, and frays enough already.
     let edge = if w.half_width >= 1.5 { w.offset / w.half_width } else { 0.0 };
-    // The ground cover creeps back in from the edges, and across a faint path.
-    let encroached = roll * 0.7 + patch * 0.3 < faint * 0.2 + (edge - 0.75).max(0.0) * 0.8;
+    // The tread has no border. The ground cover comes back in from about two thirds of
+    // the way out, more of it the further, and past the edge only scuffs are bare; in
+    // stretches it comes through right across, the more the less the path is walked;
+    // and a tuft holds on anywhere.
+    let fade = smoothstep(0.66, 1.2, edge) * 0.85;
+    let through = smoothstep(0.6, 0.9, patch) * (0.06 + 0.6 * faint);
+    let encroached = back < 0.01 + 0.14 * faint + through + fade;
     let mix = |main: Voxel, other: Voxel, share: f32| if roll < share { other } else { main };
-    // Mud where the path comes down to a stream.
-    let muddy = col.river < m(2.0) && roll < 0.55;
-    let ground = tread(col, &w, patch);
+    // Mud where the path comes down to a stream, most of it nearest the water.
+    let muddy = col.river < m(4.5) && odd < 0.6 * (1.0 - smoothstep(m(1.5), m(4.5), col.river));
+    // And in the soft places of level ground, where the wet lies and feet churn it.
+    let soft = !col.biome.arid() && w.slope < 0.12 && odd < 0.75 * smoothstep(0.7, 0.8, w.grain);
+    // Stones show in other stretches, where the soil is thin: 1 in the stoniest.
+    let stony = smoothstep(0.42, 0.24, w.grain);
+    let ground = tread(col, w, patch);
     match ground {
         Tread::Soil => {
             let busy = matches!(class, TrailClass::Track | TrailClass::Road);
             let top = if muddy {
                 mat::MUD
-            } else if encroached || (busy && w.offset < m(0.3) && patch > 0.45) {
+            } else if encroached || (busy && w.offset < m(0.3) && patch > 0.45 && odd < 0.85) {
                 // A track's two ruts with grass down the middle, in places.
                 cover
+            } else if soft {
+                mat::MUD
+            } else if roll < 0.10 + 0.14 * (1.0 - faint) + 0.5 * stony {
+                // Gravel trodden in, and in a stony stretch loose stones lying on it.
+                if odd < 0.4 * stony { mat::GRAVEL } else { mat::PATH_GRAVEL }
             } else {
-                mix(mat::PATH_DIRT, mat::PATH_GRAVEL, 0.12 + 0.18 * (1.0 - faint))
+                mat::PATH_DIRT
             };
             (top, mat::DIRT)
         }
@@ -145,14 +191,15 @@ pub fn surface(col: &Column, roll: f32, patch: f32) -> (Voxel, Voxel) {
         }
         Tread::Rock => {
             let (light, dark) = mat::bedrock(col.biome);
-            // Feet scratch the rock paler along the way; a faint trace barely marks it.
+            // Feet scratch the rock paler along the way; a faint trace barely marks it,
+            // and the scratches thin out toward the edge.
             let worn = match light {
                 mat::SANDSTONE => mat::PATH_SAND,
                 mat::RED_ROCK => mat::RED_SAND,
                 mat::BASALT => mat::ROCK_DARK,
                 _ => mat::ROCK_PALE,
             };
-            let top = if roll < 0.35 * (1.0 - faint * 0.6) {
+            let top = if roll < 0.35 * (1.0 - faint * 0.6) * (1.0 - fade) {
                 worn
             } else if roll > 0.85 {
                 dark
@@ -172,6 +219,11 @@ pub fn surface(col: &Column, roll: f32, patch: f32) -> (Voxel, Voxel) {
             } else if patch > 0.6 && roll < faint * 0.7 {
                 // Paths hardly walked go to moss.
                 mat::MOSS
+            } else if soft {
+                mat::MUD
+            } else if odd < 0.3 * stony {
+                // A stone or a root's knuckle showing through the litter.
+                mat::PATH_GRAVEL
             } else {
                 mix(litter, mat::PATH_DARK, 0.35)
             };
@@ -185,9 +237,12 @@ pub fn surface(col: &Column, roll: f32, patch: f32) -> (Voxel, Voxel) {
     }
 }
 
-/// The voxel a trail column shows from far off: its commonest surface, without speckle.
+/// The voxel a trail column shows from far off: its commonest surface, without speckle
+/// and as it is along the middle of an even stretch.
 pub fn far(col: &Column) -> Voxel {
-    surface(col, 0.99, 0.0).0
+    let Some(mut w) = col.worn else { return mat::PATH_DIRT };
+    (w.offset, w.grain) = (0.0, 0.5);
+    rolled(col, &w, [0.99; 3], 0.0).0
 }
 
 /// What edges a step of a steep trail.
@@ -293,7 +348,7 @@ mod tests {
     use super::*;
 
     fn trail(biome: Biome, under: Cover, slope: f32, half_width: f32) -> Column {
-        let worn = Worn { under, slope, half_width, offset: 0.4, dir: glam::Vec2::X, point: 7 };
+        let worn = Worn { under, slope, half_width, offset: 0.4, dir: glam::Vec2::X, point: 7, grain: 0.5 };
         Column { ground: 40.0, water: None, cover: Cover::Trail, biome, temperature: 0.5, river: f32::MAX, clear: -1.0, worn: Some(worn) }
     }
 
