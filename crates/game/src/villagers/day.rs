@@ -417,8 +417,12 @@ fn plan(town: &Town, r: &Resident, day: i64, date: f32, taken: &mut Taken) -> Pl
             w.extend(land_job(0).map(|x| at(morning, x)));
             w.extend(along_row(town, r, date, 0, morning, 11.6));
             w.extend(land_job(2).map(|x| at(11.8 + 0.4 * d(5), for_(0.6, x))));
-            w.extend(land_job(1).map(|x| at(afternoon, x)));
-            w.extend(along_row(town, r, date, 1, afternoon, dusk - 0.5 - town.walk_out(r)));
+            // The afternoon's work only if there is time for it and the walk home (#209):
+            // from far out, on a short winter's day, it is home after the midday bite.
+            if 13.4 + town.walk_out(r) <= dusk {
+                w.extend(land_job(1).map(|x| at(afternoon, x)));
+                w.extend(along_row(town, r, date, 1, afternoon, dusk - 0.5 - town.walk_out(r)));
+            }
             w.push(for_(0.8, at(dusk - 0.3 * d(7), inside)));
             evening(&mut w, taken, if dow >= 5 { 0.45 } else { 0.22 });
             w.push(bed(22.0 + 0.6 * d(10)));

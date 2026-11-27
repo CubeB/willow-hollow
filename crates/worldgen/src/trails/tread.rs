@@ -102,8 +102,13 @@ pub fn tread(col: &Column, w: &Worn, patch: f32) -> Tread {
 /// path is not a ribbon: it swells and pinches over a few paces as feet spread out or
 /// keep to one line, its edge frays voxel by voxel, and here and there a bare scuff
 /// lies out in the grass beside it. All by the place alone, so chunks agree.
+///
+/// It swells more than it pinches: the middle of a path stays worn all along it, as
+/// it was before the edge moved at all, since whoever follows a path (the villagers
+/// find their ways by the worn ground) needs it unbroken.
 pub fn edge(seed: u32, p: glam::Vec2, lx: i32, lz: i32, half_width: f32) -> f32 {
     let swell = perlin2(seed ^ 0xed6e, p.x as f64 / m64(3.6), p.y as f64 / m64(3.6)) * (0.45 * half_width).clamp(0.3, 1.4);
+    let swell = if swell < 0.0 { swell * 0.3 } else { swell };
     let fray = (unit(hash2(seed ^ 0x7a11, lx, lz)) - 0.5) * m(0.72);
     let scuff = if hash2(seed ^ 0x5c0f, lx, lz) % 16 == 0 { m(0.4) + 0.3 * half_width } else { 0.0 };
     swell + fray + scuff
