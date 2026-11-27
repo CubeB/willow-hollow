@@ -813,7 +813,7 @@ impl<'a> Town<'a> {
         self.boardwalks(net, &fin);
         self.wells(net, &fin);
         self.stalls(net);
-        self.lanterns(net);
+        self.lanterns(net, &fin);
         // Stage 3 (#203): sail shades across the lanes near the green in hot country.
         self.shades(net, &fin);
         // S8 (#207): what a boon would add, laid last of all so that nothing else is
@@ -2075,7 +2075,7 @@ impl<'a> Town<'a> {
 
     /// Lanterns along the main lanes of a large village or a town, every dozen metres or
     /// so either side in turn, most of them unlit, as by the trails.
-    fn lanterns(&mut self, net: &mut Network) {
+    fn lanterns(&mut self, net: &mut Network, fin: &Sampler) {
         if self.s.kind < Kind::LargeVillage {
             return;
         }
@@ -2104,8 +2104,13 @@ impl<'a> Town<'a> {
                 let nrm = vec2(-t.y, t.x) * side;
                 let q = pts[i] + nrm * (hw[i] + m(1.0));
                 let (x, z) = (q.x.floor() as i32, q.y.floor() as i32);
-                let Some(lane) = self.worn.nearest(pts[i], 3.0) else { continue };
-                let y = lane.y.floor() as i32 + 1;
+                if self.worn.nearest(pts[i], 3.0).is_none() {
+                    continue;
+                }
+                // On the ground at its own column, every way worn and plot levelled, and not
+                // at the height of the lane beside it, from which it floated where the land
+                // fell away (#211).
+                let y = fin.column(x, z).top() + 1;
                 let turns = turns_toward(-nrm);
                 let h = hash2(trail, x, z);
                 let lit = unit(h ^ 0x11e7) < 0.3;

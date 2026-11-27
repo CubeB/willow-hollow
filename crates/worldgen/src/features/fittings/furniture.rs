@@ -311,14 +311,33 @@ pub(super) fn hut_hearth(k: &mut Kit, rng: &mut Rng, p: &Palette, decayed: bool,
     k.prop(Prop::Hearth, p, (4, 0, 4), 0, decayed, seed);
     let wood = if decayed { mat::WOOD_DEAD } else { p.wood };
     if !decayed {
-        k.b((9, 2, 9), (11, 3, 10), mat::EMBER);
-        k.b((10, 2, 10), (11, 3, 12), mat::EMBER);
+        // A bed of embers in the middle, square about the fire's point so that the flames
+        // and embers drawn on it (particles.rs) sit on it however the hearth is turned;
+        // and logs laid in to it like the arms of a wheel, charred, each glowing at its
+        // end in the fire (#211). No two share a face that shows. The two along the bar
+        // are long; the two across it are stubs burnt short, as the posts and the pot are
+        // no wider across, so that the hearth needs no more room than it did and still
+        // fits where it did in a hut.
+        k.b((9, 2, 9), (11, 3, 11), mat::EMBER);
+        for (glow, char) in [
+            (((11, 2, 10), (12, 3, 11)), ((12, 2, 10), (15, 3, 11))),
+            (((8, 2, 9), (9, 3, 10)), ((5, 2, 9), (8, 3, 10))),
+            (((9, 2, 11), (10, 3, 12)), ((9, 2, 12), (10, 3, 13))),
+        ] {
+            k.b(glow.0, glow.1, mat::EMBER);
+            k.b(char.0, char.1, mat::CHARCOAL);
+        }
+        // The fourth burnt down to its glowing end.
+        k.b((10, 2, 8), (11, 3, 9), mat::EMBER);
         k.hook(Hook::Fire(glam::IVec3::new(10, 3, 10)));
-        // The posts stand outside the ring, where no stone of it rolls.
+        // The posts stand outside the ring, where no stone of it rolls. The prongs of each
+        // fork stand either side of the bar, which lies between them on the post's top,
+        // rather than in line with it and through it: two boxes in one place, their faces
+        // in one plane, flicker against each other (#211).
         for x in [1, 18] {
             k.b((x, 0, 10), (x + 1, 13, 11), wood);
-            k.b((x - 1, 13, 10), (x, 15, 11), wood);
-            k.b((x + 1, 13, 10), (x + 2, 15, 11), wood);
+            k.b((x, 13, 9), (x + 1, 15, 10), wood);
+            k.b((x, 13, 11), (x + 1, 15, 12), wood);
         }
         k.b((0, 13, 10), (20, 14, 11), wood);
         k.b((10, 8, 10), (11, 13, 11), mat::IRON);

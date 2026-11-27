@@ -470,8 +470,11 @@ fn hearth(k: &mut Kit, rng: &mut Rng, p: &Palette, decayed: bool) {
     }
     k.b((4, 0, 4), (8, 1, 8), mat::ASH);
     if !decayed {
+        // Two charred sticks crossed: the second in two pieces either side of the first,
+        // so that the two never fill one place and flicker there (#211).
         k.b((3, 1, 5), (9, 2, 6), mat::CHARCOAL);
-        k.b((5, 1, 3), (6, 2, 9), mat::CHARCOAL);
+        k.b((5, 1, 3), (6, 2, 5), mat::CHARCOAL);
+        k.b((5, 1, 6), (6, 2, 9), mat::CHARCOAL);
         k.b((6, 1, 6), (7, 2, 7), mat::WOOD_DEAD);
         return;
     }

@@ -130,9 +130,8 @@ impl Lights {
     }
 
     /// Lights a fixed light, or moves it or changes how bright it is: a lamp lit, a torch
-    /// set in a wall. `key` is the caller's own, to put it out again by. Nothing lights one
-    /// yet: the lamps the player lights (#211) are to.
-    #[allow(dead_code)]
+    /// set in a wall. `key` is the caller's own, to put it out again by: the lamps the
+    /// player lights (#211, `lamps.rs`) are lit with this.
     pub fn light(&mut self, key: u64, at: DVec3, bright: f32) {
         self.kept.insert(key, Source { at, bright });
     }
@@ -141,6 +140,12 @@ impl Lights {
     #[allow(dead_code)]
     pub fn douse(&mut self, key: u64) {
         self.kept.remove(&key);
+    }
+
+    /// The fires of the lived-in homes about the camera, as last looked for: where each
+    /// burns and the top of its chimney. Their flames are drawn from here (#211).
+    pub fn hearths(&self) -> &[(DVec3, DVec3)] {
+        &self.hearths
     }
 
     /// The field last worked out, for the renderer.

@@ -858,7 +858,20 @@ impl Travel {
                     }
                     let y = |k: usize| (cols[k].top() + 1) as f32;
                     let tethers = [0, 1].map(|k| if k < ends.len() { y(5 + k) } else { f32::NAN });
-                    return Some(Spot { fire: Vec3::new(centre.x, y(0), centre.y), out, along: dir, by: s, beside: p, beyond: y(3), near: y(4), tethers });
+                    // Each tent on the lowest ground under its four corners, so that no
+                    // corner of its foot hangs over the ground where it falls away; one
+                    // probe at the middle of where the tents go left a tent two metres
+                    // long floating on a slope (#211). Where they would go: the one tent,
+                    // or the two of a big party either side of it, as `camp` sets them.
+                    let tents = [0.0, -m(1.5), m(1.5)].map(|a| {
+                        let middle = centre + out * m(3.4) + dir * a;
+                        let mut low = i32::MAX;
+                        for (u, v) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                            low = low.min(col(middle + dir * (u * m(0.95)) + out * (v * m(0.7))).top());
+                        }
+                        (low + 1) as f32
+                    });
+                    return Some(Spot { fire: Vec3::new(centre.x, y(0), centre.y), out, along: dir, by: s, beside: p, beyond: y(3), near: y(4), tethers, tents });
                 }
                 s -= m(12.0);
             }
@@ -1078,6 +1091,9 @@ pub struct Spot {
     pub near: f32,
     /// The height of the ground where each beast is tethered, NaN where there is none.
     pub tethers: [f32; 2],
+    /// The height each tent's foot stands at, the lowest ground under it: a party's one
+    /// tent, then the two of a big party's (#211).
+    pub tents: [f32; 3],
 }
 
 /// One party's journey in a spell.
@@ -1378,7 +1394,8 @@ impl SettlersPlan {
         let tents = 1 + (self.members.len() > 6) as usize;
         for t in 0..tents {
             let p = fire + spot.out * m(3.4) + spot.along * (t as f32 * m(3.0) - m(1.5) * (tents - 1) as f32);
-            scene.tents.push((at(p, spot.beyond), turn));
+            let y = if tents == 1 { spot.tents[0] } else { spot.tents[1 + t] };
+            scene.tents.push((at(p, y), turn));
         }
         let n = self.members.len();
         let turn0 = unit(self.seed) * std::f32::consts::TAU;

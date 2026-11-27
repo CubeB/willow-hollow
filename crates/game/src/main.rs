@@ -22,6 +22,7 @@ mod incense;
 mod insects;
 mod inventory;
 mod journal;
+mod lamps;
 mod light;
 mod lod;
 mod minimap;
@@ -184,6 +185,8 @@ struct Options {
     /// A stick of incense in this state (burning or burnt) in the burner of the shrine
     /// nearest the camera, on a screenshot (#40).
     shot_incense: Option<u8>,
+    /// Light the cold lamp nearest the camera before a screenshot (#211).
+    shot_light_lamp: bool,
     /// How far ahead that camp is made, in metres.
     camp_ahead: f64,
     /// Chimneys set out ahead of the camera, from `camp_ahead` metres on, to see their
@@ -268,6 +271,7 @@ impl Default for Options {
             shot_talk: None,
             shot_camp: None,
             shot_incense: None,
+            shot_light_lamp: false,
             camp_ahead: CAMP_AHEAD,
             shot_chimneys: 0,
             rest: false,
@@ -341,6 +345,10 @@ Options hold for one run. Settings and your place in each world are saved betwee
   --incense STATE       a stick of incense lit or burnt in the burner of the shrine
                         nearest the camera, within 150 m: the smoke it sends up, the place
                         it tells of on the map, and the journal's note of it
+  --light-lamp          light the unlit lamp nearest the camera, within 12 m, as the
+                        player does with E: drawn lit and lighting what is about it.
+                        Without it, a shot looking at an unlit lamp within reach says
+                        that E lights it
   --chimneys N          N chimneys smoking ahead, four to a row from --camp-ahead metres
                         on, as if a village stood there: to see chimney smoke at the hour
                         --time gives (give --ambient 30 or so on a screenshot for a full
@@ -546,6 +554,7 @@ fn parse_args() -> Result<Options> {
             }
             "--bed" => o.bed = true,
             "--lantern" => o.shot_lantern = true,
+            "--light-lamp" => o.shot_light_lamp = true,
             "--read" => o.shot_read = true,
             "--talk" => {
                 let n = args.next_if(|v| !v.starts_with("--"));
@@ -762,6 +771,22 @@ fn firelight(heart: DVec3, clock: f32) -> (DVec3, f32) {
     let phase = (heart.x * 0.7 + heart.z * 1.3) as f32;
     let flicker = 0.16 * (clock * 11.0 + phase).sin() + 0.09 * (clock * 23.0 + phase * 2.0).sin() + 0.05 * (clock * 4.1).sin();
     (heart + DVec3::new(0.0, m64(0.25), 0.0), 1.25 + flicker)
+}
+
+/// The fires of the homes in `hearths` (where each burns and the top of its chimney, as
+/// `GameWorld::hearths_near` gives them) as particles.rs draws them (#211): where the
+/// flames rise from, and how far each is built up at `hour`, as its chimney smokes, never
+/// quite out in a lived-in home. A fire that is a voxel of embers (a stage 3 building's)
+/// is given at that voxel's middle, and its flames rise from its top.
+fn hearth_fires(hearths: &[(DVec3, DVec3)], voxels: &mut WorldVoxels, hour: f32) -> Vec<(DVec3, f32)> {
+    hearths
+        .iter()
+        .map(|&(at, top)| {
+            let v = at.floor().as_ivec3();
+            let at = if voxels.voxel(v.x, v.y, v.z) == worldgen::materials::EMBER { at.with_y(v.y as f64 + 1.0) } else { at };
+            (at, 0.25 + 0.75 * chimneys::smokes(top, hour))
+        })
+        .collect()
 }
 
 /// How brightly a lantern's candle burns at `clock` seconds: steady, with a small
@@ -1235,6 +1260,8 @@ struct Running {
     /// The fixed lights about the camera and the light of the sky indoors (#210):
     /// `light::Lights::light` lights one more.
     lights: light::Lights,
+    /// The lamps the player has lit (#211), and the cold ones within reach.
+    lamps: lamps::Lamps,
     /// The guest beds of the taverns near the player: the middle of each, on its boards.
     beds: Vec<DVec3>,
     /// The burners at the shrines near the player, where incense is lit (#40).
@@ -1470,6 +1497,7 @@ impl Running {
         let foot = camera.pos.y - player::EYE_HEIGHT;
         chimneys.extra = chimneys::ahead(opts.shot_chimneys, camera.pos, camera.yaw, opts.camp_ahead, |x, z| ground_ahead(&mut voxels, x, z, foot));
         let travellers = store.as_ref().filter(|_| opts.overrides.keeps_position()).map_or_else(travellers::Travellers::new, |s| travellers::Travellers::from_text(&s.travellers(settings.seed)));
+        let lamps = store.as_ref().filter(|_| opts.overrides.keeps_position()).map_or_else(lamps::Lamps::default, |s| lamps::Lamps::from_text(&s.lamps(settings.seed)));
         let map_dir = store.as_ref().filter(|_| opts.overrides.keeps_position()).map(|s| s.map_dir(settings.seed));
         let sky = stars::Sky::of(settings.seed);
         let mut map = Minimap::new(&gpu, surface.config.format, world.clone(), map_dir);
@@ -1551,6 +1579,7 @@ impl Running {
             embers: Vec::new(),
             chimneys,
             lights: light::Lights::new(),
+            lamps,
             beds: Vec::new(),
             burners: Vec::new(),
             villagers: villagers::Villagers::new(),
@@ -2168,6 +2197,9 @@ impl Running {
             if self.boons_unsaved && store.write_boons(self.settings.seed, &self.boons.to_text()) {
                 self.boons_unsaved = false;
             }
+            if self.lamps.unsaved && store.write_lamps(self.settings.seed, &self.lamps.to_text()) {
+                self.lamps.unsaved = false;
+            }
         }
         self.map.save(false);
     }
@@ -2225,7 +2257,7 @@ impl Running {
         } else if let Some(i) = self.fleet.nearest(self.player.pos, BOARD_REACH) {
             let boat = self.fleet.take(i);
             self.player.board(boat.pos, boat.heading);
-        } else if !self.read_board() && !self.greet() && !self.light_incense() && !self.make_camp() {
+        } else if !self.read_board() && !self.greet() && !self.light_incense() && !self.light_lamp() && !self.make_camp() {
             self.gather();
         }
     }
@@ -2472,6 +2504,9 @@ impl Running {
             self.within_reach = self.find_within_reach();
             let on_foot = self.walking && self.player.mode == Mode::Walk;
             self.thing_near = if on_foot { self.placed.within_reach(self.hands()) } else { None };
+            if on_foot {
+                self.lamps.look(&mut self.voxels, self.player.eye());
+            }
             self.embers = embers_near(&self.streamer, &mut self.voxels, self.player.pos);
             self.beds = beds_near(&self.world, self.player.pos);
             self.burners = self.world.burners_near(self.player.pos.x.floor() as i32, self.player.pos.z.floor() as i32, m(24.0) as i32);
@@ -2608,6 +2643,7 @@ impl Running {
         self.travellers.update(&self.world, self.camera.pos, when, travellers::calm(&self.weather.now));
         fires.extend(self.travellers.smoking());
         let incense = self.placed.incense_smoking(self.camera.pos, m64(100.0));
+        let hearths = hearth_fires(self.lights.hearths(), &mut self.voxels, self.env.time);
         let surroundings = Surroundings {
             camera: self.camera.pos,
             biome: self.biome,
@@ -2618,6 +2654,7 @@ impl Running {
             leaves: &self.leaves,
             flowers: &self.flowers,
             fires: &fires,
+            hearths: &hearths,
             chimneys: self.chimneys.smoking(),
             incense: &incense,
             player_entered_water: entered_water,
@@ -2660,6 +2697,9 @@ impl Running {
             vehicles::draw_boat(boat.pos, boat.heading, clock, self.camera.pos, &mut self.props);
         }
         self.placed.draw(self.camera.pos, clock, &mut self.props);
+        // The fires of the homes about, and the lamps the player has lit (#211).
+        particles::draw_hearths(&hearths, self.camera.pos, clock, &mut self.props);
+        self.lamps.draw(self.camera.pos, clock, &mut self.props);
         let mut held_light = None;
         fallen::draw(&self.fallen, &self.pack, self.camera.pos, &mut self.props);
         self.crows.draw(self.camera.pos, &mut self.props);
@@ -2731,6 +2771,7 @@ impl Running {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         // The lanterns and embers built into the world, and the hearths, light the field of
         // light (#210), which walls stop; what moves or flickers hard is a lamp.
+        self.lamps.kindle(&mut self.lights);
         self.lights.update(dt, &self.world, self.camera.pos, self.env.time, &mut self.voxels, self.streamer.lamps_near(self.camera.pos, m(36.0)));
         let mut lamps: Vec<(DVec3, f32)> = burning.iter().map(|&heart| firelight(heart, clock)).collect();
         lamps.extend(self.travellers.burning(self.camera.pos).into_iter().map(|heart| firelight(heart, clock)));
@@ -2822,7 +2863,7 @@ impl Running {
                 let feet = self.player.eye() - DVec3::new(0.0, player::EYE_HEIGHT, 0.0);
                 let read = self.villagers.board_in_sight(self.player.eye(), self.camera.forward()).map(|(_, name)| format!("E to read {name}"));
                 let greet = || self.villagers.within_reach(feet).map(|(_, name)| format!("E to greet {name}"));
-                read.or_else(greet).or_else(|| self.incense_prompt()).or_else(|| self.camp_prompt()).or_else(|| self.within_reach.as_ref().map(|(_, item)| format!("E to gather  {}", item.name)))
+                read.or_else(greet).or_else(|| self.incense_prompt()).or_else(|| self.lamp_prompt()).or_else(|| self.camp_prompt()).or_else(|| self.within_reach.as_ref().map(|(_, item)| format!("E to gather  {}", item.name)))
             }
         };
         // What has just come to hand, and what it is for, fading out.
@@ -3541,7 +3582,9 @@ fn main() -> Result<()> {
                 log::debug!("the stars: {} at {}", f.name, px.join(" "));
             }
         }
-        camp.draw(camera.pos, 0.6, &mut props);
+        // At the renderer's clock, so that two stills show the flames moving (#211).
+        let shot_clock = std::env::var("VOXEL_CLOCK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6);
+        camp.draw(camera.pos, shot_clock, &mut props);
         fallen::draw(&sticks, &inventory::Pack::new(), camera.pos, &mut props);
         let fires: Vec<DVec3> = camp.near(camera.pos, m64(90.0)).filter(|(_, t)| t.burns()).map(|(_, t)| t.heart()).collect();
         // Smoke rises from them, and from the embers of the camps that were here already.
@@ -3553,6 +3596,10 @@ fn main() -> Result<()> {
         travellers.settle(&world, camera.pos, when, travellers::calm(&weather.now));
         smoking.extend(travellers.smoking());
         let incense_tips = camp.incense_smoking(camera.pos, m64(100.0));
+        let reach = m(particles::HEARTH_SIGHT as f32) as i32;
+        let hearths = hearth_fires(&world.hearths_near(camera.pos.x.floor() as i32, camera.pos.z.floor() as i32, reach), &mut voxels, env.time);
+        particles::draw_hearths(&hearths, camera.pos, shot_clock, &mut props);
+        log::info!("{} home fires burning near", hearths.len());
         log::info!("{} fires burning near, {} of them the player's", smoking.len(), fires.len());
         // And from the chimneys about, and any set out ahead by hand.
         let mut chimneys = chimneys::Chimneys::new();
@@ -3580,6 +3627,7 @@ fn main() -> Result<()> {
                 leaves: &leaves,
                 flowers: &flowers,
                 fires: &smoking,
+                hearths: &hearths,
                 chimneys: chimneys.smoking(),
                 incense: &incense_tips,
                 player_entered_water: None,
@@ -3719,6 +3767,30 @@ fn main() -> Result<()> {
             }
         }
         let mut lights = light::Lights::new();
+        // The lamp nearest lit, as the player lights one (#211); or, looking at one cold
+        // within reach, what E would do.
+        let mut shot_lamps = lamps::Lamps::default();
+        let cold = lamps::cold_in(&mut voxels, camera.pos.floor().as_ivec3(), m(12.0) as i32, m(12.0) as i32);
+        log::info!("{} unlit lamps within 12 m", cold.len());
+        if opts.shot_light_lamp {
+            let off = |p: &glam::IVec3| lamps::heart(*p).distance(camera.pos);
+            match cold.iter().min_by(|a, b| off(a).total_cmp(&off(b))) {
+                Some(&at) => {
+                    let flame = lamps::vented(&mut voxels, at);
+                    shot_lamps.light(at, flame);
+                    log::info!("lamp lit at {} {} {}, a flame in its vent: {flame}", at.x, at.y, at.z);
+                    prompt = prompt.or(Some("The lamp catches".into()));
+                }
+                None => log::warn!("there is no unlit lamp within 12 m of the camera"),
+            }
+        } else {
+            shot_lamps.look(&mut voxels, camera.pos);
+            if shot_lamps.looked_at(camera.pos, camera.forward()).is_some() {
+                prompt = prompt.or(Some("E to light the lamp".into()));
+            }
+        }
+        shot_lamps.kindle(&mut lights);
+        shot_lamps.draw(camera.pos, shot_clock, &mut props);
         lights.settle(&world, camera.pos, env.time, &mut voxels, streamer.lamps_near(camera.pos, m(36.0)));
         let mut lamps: Vec<(DVec3, f32)> = fires.iter().map(|&heart| firelight(heart, 0.6)).collect();
         lamps.extend(travellers.burning(camera.pos).into_iter().map(|heart| firelight(heart, 0.6)));

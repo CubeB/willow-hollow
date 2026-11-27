@@ -339,6 +339,16 @@ impl Store {
         self.report(write_whole(&self.dir, &path, text))
     }
 
+    /// The lamps the player has lit in world `seed` (#211, `lamps.rs`): empty if none.
+    pub fn lamps(&self, seed: u32) -> String {
+        fs::read_to_string(self.dir.join(format!("lamps-{seed}.txt"))).unwrap_or_default()
+    }
+
+    pub fn write_lamps(&self, seed: u32, text: &str) -> bool {
+        let path = PathBuf::from(format!("lamps-{seed}.txt"));
+        self.report(write_whole(&self.dir, &path, text))
+    }
+
     /// How the player has made their figure look, as it was saved: empty if they never
     /// have (#204). It is the player's own, as the settings are, and goes with them into
     /// every world: a plain run is a new world each time.

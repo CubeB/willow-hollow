@@ -1029,14 +1029,13 @@ impl<'a> Room<'a> {
         let mut fine = vec![fixed((0, 0, 0), (4, 1, 4), mat::ASH)];
         let mut b = |lo, hi, v| fine.push(fixed(lo, hi, v));
         if lived {
-            b((0, 1, 0), (4, 2, 1), self.pal.wood);
+            // The back log charred, glowing at the end that lies in the fire, end to end
+            // so that no face of one lies on the other's (#211); the flames are drawn,
+            // leaping, over the embers (the game's particles.rs `draw_flames`).
+            b((0, 1, 0), (2, 2, 1), mat::CHARCOAL);
+            b((2, 1, 0), (4, 2, 1), mat::EMBER);
             b((1, 1, 1), (3, 2, 3), mat::EMBER);
             let vessel = rng.int(0, 2);
-            if vessel != 1 {
-                // Flames licking up from the embers.
-                b((1, 2, 1), (2, 4, 2), mat::EMBER);
-                b((2, 2, 2), (3, 3, 3), mat::EMBER);
-            }
             match vessel {
                 0 => {
                     b((1, 4, 1), (3, 7, 3), mat::IRON);
@@ -1056,7 +1055,8 @@ impl<'a> Room<'a> {
             }
         }
         let fine = parts::place_fine(&fine, hearth.at, turns_to(hearth.facing));
-        let hooks = if lived { vec![Hook::Fire(hearth.at * CELLS + IVec3::new(CELLS / 2, 1, CELLS / 2))] } else { Vec::new() };
+        // The fire's point on top of its embers, where the flames rise from (#211).
+        let hooks = if lived { vec![Hook::Fire(hearth.at * CELLS + IVec3::new(CELLS / 2, 2, CELLS / 2))] } else { Vec::new() };
         let (lo, hi) = (hearth.at, hearth.at + IVec3::new(1, 3, 1));
         self.commit(What::Fireplace, !lived, Parts { voxels: Vec::new(), fine, hooks }, lo, hi);
     }

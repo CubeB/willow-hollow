@@ -15,7 +15,7 @@ use worldgen::scale::{VOXELS_PER_METRE, m64};
 
 use crate::{
     inventory::{self, Item, Shape, Stack},
-    particles::{ParticleInstance, dither_edge, dither_since},
+    particles::{self, ParticleInstance, dither_edge, dither_since},
 };
 
 /// The states of a fire: laid and never lit, burning, and burnt down to its ashes.
@@ -470,9 +470,10 @@ fn fire(b: &mut Brush, thing: &Thing, clock: f32) {
         return;
     }
     // Three sticks stood together over a little kindling; put out, still standing but
-    // blackened, the kindling gone to char.
+    // blackened, the kindling gone to char. Burning, they are charred and the logs laid
+    // in under them glow at their ends (#211).
     let wood = match thing.state {
-        BURNING => shade(WOOD, 0.35),
+        BURNING => shade(WOOD, 0.3),
         OUT => shade(WOOD, 0.2),
         _ => WOOD,
     };
@@ -482,23 +483,32 @@ fn fire(b: &mut Brush, thing: &Thing, clock: f32) {
         let out = 0.5 * long * lean.sin();
         b.tilted([out * a.cos(), 0.5 * long * lean.cos() + 0.04, out * a.sin()], [0.07, long, 0.07], wood, a + std::f32::consts::FRAC_PI_2, [lean, 0.0], 0.0);
     }
-    for (turn, y) in [(0.5, 0.06), (2.0, 0.1)] {
-        b.tilted([0.0, y, 0.0], [0.05, 0.05, 0.42], shade(wood, 0.85), turn, [0.0; 2], 0.0);
-    }
     if !burning {
+        for (turn, y) in [(0.5, 0.06), (2.0, 0.1)] {
+            b.tilted([0.0, y, 0.0], [0.05, 0.05, 0.42], shade(wood, 0.85), turn, [0.0; 2], 0.0);
+        }
         return;
     }
-    // Embers that breathe, and tongues of flame that leap and fall back.
+    // A bed of embers that breathes; on it, four logs laid in to the middle, charred, their
+    // ends in the fire glowing and embers twinkling along them; and over all the flames in
+    // their layers (#211). The sparks that fly up are particles (particles.rs).
     let breath = 0.5 + 0.5 * (clock * 2.3).sin();
-    b.tilted([0.0, 0.07, 0.0], [0.36, 0.05, 0.36], [1.0, 0.26, 0.04], 0.9, [0.0; 2], 1.0 + 0.5 * breath);
-    for k in 0..6 {
-        let f = k as f32;
-        let leap = 0.5 + 0.5 * ((clock * (9.0 + f * 1.3) + f * 2.1).sin() * 0.6 + (clock * (17.0 + f) + f).sin() * 0.4);
-        let (a, r) = (f * std::f32::consts::TAU / 5.0, if k == 5 { 0.0 } else { 0.1 });
-        let tall = if k == 5 { 0.34 + 0.3 * leap } else { 0.16 + 0.24 * leap };
-        let (color, glow) = if k == 5 { ([1.0, 0.50, 0.10], 1.6) } else { ([1.0, 0.26, 0.03], 1.25) };
-        b.tilted([r * a.cos(), 0.09 + tall / 2.0, r * a.sin()], [0.1, tall, 0.1], color, clock * 0.8 + f, [0.0; 2], glow + 0.5 * leap);
+    b.tilted([0.0, 0.05, 0.0], [0.3, 0.03, 0.3], [1.0, 0.26, 0.04], 0.9, [0.0; 2], 1.0 + 0.5 * breath);
+    let (s, c) = b.yaw.sin_cos();
+    let turned = |p: Vec3| Vec3::new(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+    for k in 0..4 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.35 + 0.2 * chance(salt ^ (100 + k));
+        let (inner, outer) = (0.04 + 0.02 * (k % 2) as f32, 0.3 + 0.05 * chance(salt ^ (110 + k)));
+        // Each log a little higher than the last, so that where they meet in the middle
+        // no face of one lies in the plane of another's.
+        let y = 0.075 + 0.012 * k as f32;
+        let dir = Vec3::new(a.cos(), 0.0, a.sin());
+        particles::draw_log(b.base, 1.0, turned(dir * inner + Vec3::Y * y), turned(dir * outer + Vec3::Y * y), 0.06, salt ^ k, clock, b.out);
     }
+    // Embers on the bed between the logs.
+    let specks: Vec<Vec3> = (0..5).map(|k| turned(Vec3::new(0.13 * (k as f32 * 2.4).cos(), 0.065, 0.13 * (k as f32 * 2.4).sin()))).collect();
+    particles::draw_embers(b.base, 1.0, &specks, salt ^ 0xe3, clock, b.out);
+    particles::draw_flames(b.base + Vec3::Y * 0.1 * VOXELS_PER_METRE, 1.0, 1.0, salt, clock, b.out);
 }
 
 /// A small thing lying where it was put: a flower on its stem, a mushroom, a stick.

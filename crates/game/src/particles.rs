@@ -52,6 +52,140 @@ pub fn dither_since(out: &mut [ParticleInstance], from: usize, by: f32) {
     }
 }
 
+/// One box of a fire, in metres from where the fire stands (`base`, camera-relative and
+/// in voxels), `scale` times as big as a campfire's, square to the world as the voxels
+/// are.
+fn fire_box(out: &mut Vec<ParticleInstance>, base: Vec3, scale: f32, at: Vec3, size: Vec3, color: [f32; 3], glow: f32) {
+    let k = VOXELS_PER_METRE * scale;
+    out.push(ParticleInstance { pos: (base + at * k).into(), yaw: 0.0, size: (size * k).into(), glow, color: [color[0], color[1], color[2], 1.0], tilt: [0.0; 2], dissolve: 0.0 });
+}
+
+/// The layers of a fire's flames, outermost first (#211): how many tongues, how far from
+/// the middle they stand, how wide each is, the least and most it leaps to (metres, at a
+/// campfire's size), its colour and how brightly it glows. A deep orange outside, orange
+/// within and a yellow heart, as a fire of wood burns.
+const FLAME_LAYERS: [(u32, f32, f32, f32, f32, [f32; 3], f32); 3] = [
+    (5, 0.12, 0.11, 0.14, 0.4, [1.0, 0.2, 0.025], 1.5),
+    (4, 0.065, 0.09, 0.24, 0.6, [1.0, 0.42, 0.06], 1.9),
+    (3, 0.025, 0.065, 0.16, 0.42, [1.0, 0.78, 0.3], 2.6),
+];
+
+/// A fire's flames, drawn afresh each frame from the clock rather than followed as
+/// particles, so they cost a few dozen boxes and nothing to keep (#211). Each layer of
+/// [`FLAME_LAYERS`] is a ring of tongues, each tongue a column of boxes stepping in as it
+/// rises and leaning as it goes, leaping and falling back on its own time; now and then
+/// the tip of one breaks off and rises on its own, gone in a moment. `base` is where they
+/// rise from (camera-relative, voxels), `scale` 1 a campfire's, `strength` how far it is
+/// built up, 0 to 1: a fire banked low keeps only its heart, and that low.
+pub fn draw_flames(base: Vec3, scale: f32, strength: f32, salt: u32, clock: f32, out: &mut Vec<ParticleInstance>) {
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.02 {
+        return;
+    }
+    let unit = |k: u32| noise::unit(noise::hash3(0xf1a3, salt as i32, k as i32, 11));
+    let high = 0.35 + 0.65 * s;
+    for (layer, &(n, r, w, lo, hi, colour, glow)) in FLAME_LAYERS.iter().enumerate() {
+        // Low, only the heart is left; built up, every ring is there.
+        let shown = ((n as f32 * (s * 1.6 - 0.6 + layer as f32 * 0.5).clamp(0.0, 1.0)).round() as u32).min(n);
+        for t in 0..shown {
+            let key = layer as u32 * 16 + t;
+            let (a0, phase, rate) = (unit(key), unit(key + 100) * 40.0, 0.85 + 0.3 * unit(key + 200));
+            let a = (t as f32 + 0.3 * layer as f32 + 0.5 * a0) * std::f32::consts::TAU / n as f32;
+            let f = t as f32 + layer as f32 * 3.0;
+            let leap = 0.5 + 0.5 * ((clock * (8.5 + f * 0.9) * rate + phase).sin() * 0.6 + (clock * (15.0 + f) * rate + phase * 1.7).sin() * 0.4);
+            let tall = (lo + (hi - lo) * leap) * high;
+            let sway = 0.25 * w * (clock * 5.0 * rate + phase * 0.5).sin();
+            let (x, z) = (r * a.cos(), r * a.sin());
+            // Each ring a little above the last at its foot, so no two share a face.
+            let mut y = 0.004 * layer as f32;
+            // Three steps to the middle ring, two to the others: a column narrowing up.
+            let steps: &[(f32, f32)] = if layer == 1 { &[(0.5, 1.0), (0.3, 0.68), (0.2, 0.38)] } else { &[(0.62, 1.0), (0.38, 0.55)] };
+            for (k, &(part, narrow)) in steps.iter().enumerate() {
+                let h = tall * part;
+                let lean = sway * k as f32;
+                fire_box(out, base, scale, Vec3::new(x + lean, y + h / 2.0, z + lean * 0.6), Vec3::new(w * narrow, h, w * narrow), colour, glow * (0.85 + 0.3 * leap));
+                y += h;
+            }
+        }
+    }
+    // Tips broken off, rising and going out: two at a time from a fire built up.
+    if s > 0.45 {
+        for j in 0..2u32 {
+            let u = (clock * (1.6 + 0.35 * j as f32) + unit(300 + j)).fract();
+            let a = unit(310 + j) * std::f32::consts::TAU + clock * 0.3;
+            let y = 0.42 * high * (0.75 + 0.9 * u);
+            let size = 0.045 * (1.0 - u);
+            if size > 0.005 {
+                fire_box(out, base, scale, Vec3::new(0.04 * a.cos(), y, 0.04 * a.sin()), Vec3::splat(size), [1.0, 0.5 - 0.25 * u, 0.08], 2.0 * (1.0 - u));
+            }
+        }
+    }
+}
+
+/// Embers on a fire's logs, each twinkling on its own time (#211): long spells dull red
+/// and a moment bright, as embers breathe in a draught. `at` are where they lie, in
+/// metres from `base`, as for [`draw_flames`].
+pub fn draw_embers(base: Vec3, scale: f32, at: &[Vec3], salt: u32, clock: f32, out: &mut Vec<ParticleInstance>) {
+    for (k, &p) in at.iter().enumerate() {
+        let r = noise::unit(noise::hash3(0xe3b5, salt as i32, k as i32, 5));
+        let wave = 0.5 + 0.5 * (clock * (1.7 + 3.1 * r) + r * 37.0).sin();
+        let bright = wave * wave * wave;
+        let colour = [0.85 + 0.15 * bright, 0.1 + 0.42 * bright, 0.02 + 0.08 * bright];
+        let size = 0.03 + 0.015 * r;
+        fire_box(out, base, scale, p, Vec3::splat(size), colour, 0.5 + 2.6 * bright);
+    }
+}
+
+/// A log of a fire, burning: `from` its end in the fire and `toward` its other (metres
+/// from `base`, level), `thick` across. The end in the fire glows, the rest is charred, the
+/// two meeting end to end so that no face of one lies over a face of the other; and
+/// embers lie along the charred part. A log that is not level is drawn level at `from`'s
+/// height.
+pub fn draw_log(base: Vec3, scale: f32, from: Vec3, toward: Vec3, thick: f32, salt: u32, clock: f32, out: &mut Vec<ParticleInstance>) {
+    let along = (toward - from).with_y(0.0);
+    let length = along.length();
+    if length <= 0.0 {
+        return;
+    }
+    let d = along / length;
+    // The yaw that turns a box's own +z to `d` (as particles.wgsl's `turn` has it).
+    let yaw = (-d.x).atan2(d.z);
+    let k = VOXELS_PER_METRE * scale;
+    let glowing = length * 0.35;
+    let breath = 0.5 + 0.5 * (clock * 1.3 + (salt % 97) as f32).sin();
+    let mut piece = |middle: Vec3, long: f32, colour: [f32; 3], glow: f32| {
+        out.push(ParticleInstance { pos: (base + middle * k).into(), yaw, size: (Vec3::new(thick, thick, long) * k).into(), glow, color: [colour[0], colour[1], colour[2], 1.0], tilt: [0.0; 2], dissolve: 0.0 });
+    };
+    piece(from + d * glowing * 0.5, glowing, [0.95, 0.22, 0.03], 0.9 + 0.6 * breath);
+    piece(from + d * (glowing + (length - glowing) * 0.5), length - glowing, [0.05, 0.04, 0.035], 0.0);
+    // Embers along the charred part, sat on its top so that they show half out of it.
+    let specks: Vec<Vec3> = (0..3).map(|j| from + d * (glowing + (length - glowing) * (0.15 + 0.3 * j as f32)) + Vec3::Y * thick * 0.5).collect();
+    draw_embers(base, scale, &specks, salt.wrapping_mul(31).wrapping_add(7), clock, out);
+}
+
+/// How far off a home's fire is drawn, in metres: through a door or a window, and not
+/// from far across a village, where the room's own light is all that shows of it.
+pub const HEARTH_SIGHT: f64 = 40.0;
+
+/// The fires of the homes about the camera (`fires`: where the flames rise from, in world
+/// voxels, and how far each is built up, as in `Surroundings::hearths`): half a
+/// campfire's size in a hearth or a fireplace, and twinkling embers on their bed (#211).
+pub fn draw_hearths(fires: &[(DVec3, f32)], cam: DVec3, clock: f32, out: &mut Vec<ParticleInstance>) {
+    for &(at, strength) in fires {
+        let d = at.distance(cam);
+        if d > HEARTH_SIGHT * VOXELS_PER_METRE as f64 {
+            continue;
+        }
+        let salt = noise::hash3(0x4ea7, at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
+        let base = (at - cam).as_vec3();
+        let from = out.len();
+        let specks: Vec<Vec3> = (0..4).map(|j| Vec3::new(0.11 * (j as f32 * 1.9 + 0.4).cos(), 0.0, 0.11 * (j as f32 * 1.9 + 0.4).sin())).collect();
+        draw_embers(base, 0.5, &specks, salt, clock, out);
+        draw_flames(base, 0.5, strength, salt, clock, out);
+        dither_since(out, from, dither_edge(d, HEARTH_SIGHT * VOXELS_PER_METRE as f64, 6.0));
+    }
+}
+
 /// Prevailing wind: a slowly wandering vector, as in nature never quite steady.
 pub struct Wind {
     pub vector: Vec3,
@@ -238,6 +372,10 @@ pub struct Surroundings<'a> {
     /// Fires near the player, out to [`SMOKE_SIGHT`]: the heart of each, and how much it
     /// smokes, 1 for one burning.
     pub fires: &'a [(DVec3, f32)],
+    /// The fires of the homes near the player, indoors: where the flames rise from, and
+    /// how far each is built up at this hour, 0 to 1. They throw up a few sparks, short
+    /// lived under the roof, and send their smoke up the chimney (`chimneys`) instead.
+    pub hearths: &'a [(DVec3, f32)],
     /// The chimneys of the homes near the player that are smoking (see chimneys.rs): the
     /// top of each, and how much it smokes at this hour, 0 to 1.
     pub chimneys: &'a [(DVec3, f32)],
@@ -374,6 +512,27 @@ impl Particles {
         if self.particles.len() < MAX_PARTICLES {
             self.particles.push(p);
         }
+    }
+
+    /// A spark thrown up from the heart of a fire at `fire`, `scale` times as far and as
+    /// long as from a campfire: a speck of yellow or orange that flies up, tossed about in
+    /// the draught, and winks out (#211).
+    fn spark(&mut self, fire: DVec3, scale: f32) {
+        let hot = self.unit();
+        let particle = Particle {
+            kind: PKind::Spark,
+            pos: fire + (Vec3::new(self.range(-0.12, 0.12), self.range(0.0, 0.2), self.range(-0.12, 0.12)) * scale * U).as_dvec3(),
+            vel: Vec3::new(self.range(-0.35, 0.35), self.range(1.2, 2.8), self.range(-0.35, 0.35)) * scale.sqrt(),
+            age: 0.0,
+            life: self.range(0.6, 1.6) * scale,
+            size: Vec3::splat(self.range(0.035, 0.065)),
+            color: [1.0, 0.4 + 0.45 * hot, 0.1 + 0.2 * hot * hot],
+            phase: self.range(0.0, 100.0),
+            settled: false,
+            rot: Vec3::ZERO,
+            spin: Vec4::ZERO,
+        };
+        self.spawn(particle);
     }
 
     pub fn update(&mut self, dt: f32, s: &Surroundings, voxels: &mut impl Voxels) {
@@ -587,21 +746,13 @@ impl Particles {
                 continue;
             }
             let near = metres <= SPARK_SIGHT;
-            if near && strength >= 1.0 && self.unit() < dt * 5.0 {
-                let particle = Particle {
-                    kind: PKind::Spark,
-                    pos: fire + (Vec3::new(self.range(-0.12, 0.12), self.range(0.0, 0.2), self.range(-0.12, 0.12)) * U).as_dvec3(),
-                    vel: Vec3::new(self.range(-0.35, 0.35), self.range(1.2, 2.6), self.range(-0.35, 0.35)),
-                    age: 0.0,
-                    life: self.range(0.6, 1.5),
-                    size: Vec3::splat(self.range(0.04, 0.07)),
-                    color: [1.0, self.range(0.45, 0.7), 0.12],
-                    phase: self.range(0.0, 100.0),
-                    settled: false,
-                    rot: Vec3::ZERO,
-                    spin: Vec4::ZERO,
-                };
-                self.spawn(particle);
+            // Sparks now and then, and now and then a little burst of them as a log
+            // settles (#211).
+            if near && strength >= 1.0 && self.unit() < dt * 7.0 {
+                let burst = if self.unit() < 0.12 { 4 } else { 1 };
+                for _ in 0..burst {
+                    self.spark(fire, 1.0);
+                }
             }
             // Fewer puffs than there are wisps in real smoke, but each lives long, so the
             // column goes up high enough to be seen over the trees from a long way off.
@@ -629,6 +780,14 @@ impl Particles {
                     spin: Vec4::ZERO,
                 };
                 self.spawn(particle);
+            }
+        }
+
+        // A home's fire throws up a spark now and then while it is built up, short lived,
+        // so that it goes out well under the roof.
+        for &(fire, strength) in s.hearths {
+            if strength > 0.5 && (fire - s.camera).length() < 30.0 * VOXELS_PER_METRE as f64 && self.unit() < dt * 3.0 * strength {
+                self.spark(fire, 0.45);
             }
         }
 
@@ -1146,7 +1305,10 @@ impl Particles {
                     glow = 0.15 + 0.7 * day * day * (3.0 - 2.0 * day);
                 }
                 PKind::Spark => {
-                    glow = 5.5 * (1.0 - p.age / p.life).sqrt();
+                    // It flickers as it goes, and shrinks as it burns out.
+                    let left = 1.0 - p.age / p.life;
+                    glow = 5.5 * left.sqrt() * (0.7 + 0.3 * (t * 23.0 + p.phase).sin());
+                    draw_size = p.size * (0.5 + 0.5 * left);
                     alpha = 1.0;
                 }
                 PKind::Spray | PKind::Droplet => alpha *= 0.75,
@@ -1653,6 +1815,7 @@ mod leaf_tests {
             leaves: &[],
             flowers: &[],
             fires: &[],
+            hearths: &[],
             chimneys: &[],
             incense: &[],
             player_entered_water: None,

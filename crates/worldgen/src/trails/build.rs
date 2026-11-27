@@ -1493,7 +1493,7 @@ impl Layer<'_> {
         net.lines.push(pts.iter().step_by(8).copied().collect());
         net.line_widths.push(widths.iter().step_by(8).copied().collect());
         cols.truncate(pts.len());
-        self.furnish(&pts, &widths, &heights, &cols, &carried, salt, net);
+        self.furnish(&pts, &widths, &heights, &worn, &cols, &carried, salt, net);
         // Milestones, benches, waymarks and cairns, held like a site's props until every
         // trail is down.
         let trail = super::roadside::Trail {
@@ -1554,6 +1554,7 @@ impl Layer<'_> {
         pts: &[Vec2],
         widths: &[f32],
         heights: &[f32],
+        worn: &[f32],
         cols: &[Column],
         carried: &[(usize, usize)],
         salt: u32,
@@ -1607,7 +1608,23 @@ impl Layer<'_> {
                 continue;
             }
             let (x, z) = (q.x.floor() as i32, q.y.floor() as i32);
-            let y = heights[i].floor() as i32 + 1;
+            // On the ground at its own column, as the trail's shoulder leaves it there, and
+            // not at the height of the way beside it: where the land falls or rises from
+            // the trail, a lamp stood at the way's height floated off the slope or was
+            // buried in it (#211). The ground is worked out as the trail's markers work it
+            // out (roadside.rs `ground_at`), from the nearest worn point of this trail.
+            let bare = &sample(self.c, self.seed, &[q])[0];
+            let nearest = (i.saturating_sub(24)..(i + 25).min(pts.len()))
+                .filter(|&k| worn[k] > 0.0)
+                .min_by(|&a, &b| pts[a].distance_squared(q).total_cmp(&pts[b].distance_squared(q)));
+            let ground = match nearest {
+                Some(k) => {
+                    let t = TrailPoint { x: pts[k].x, z: pts[k].y, y: heights[k], half_width: worn[k] };
+                    bare.ground + (t.y - bare.ground) * crate::surface::shoulder_weight(&t, bare.ground, pts[k].distance(q))
+                }
+                None => bare.ground,
+            };
+            let y = ground.floor() as i32 + 1;
             let height = 3 + (unit(hash2(salt, x, z)) * 2.0) as i32;
             let at = IVec3::new(x, y, z);
             let (voxels, fine) = landmarks::trail_lantern_styled(&self.palette_at(&col, q), height, hash2(salt, x, z), style, turns, parts::GATE_HALF, lit);

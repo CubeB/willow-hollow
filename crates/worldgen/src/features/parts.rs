@@ -226,7 +226,9 @@ pub fn paint_lantern_spanning(s: &mut Shape, style: LampStyle, p: &Palette, at: 
     let half = half.clamp(GATE_HALF, GATE_HALF_MAX);
     // A gate is walked under, so it stands taller than a post: its tie beam, the lowest
     // thing across the way, is at least `GATE_CLEAR` up.
-    let h = if style == LampStyle::Gate { (height + 3).clamp(GATE_CLEAR + 3, GATE_CLEAR + 4) } else { height.max(5) };
+    // Any other stands its lamp at a head's height or over it (#211): a hung lamp at least
+    // two metres up, a post's lamp on top of a post of nearly three.
+    let h = if style == LampStyle::Gate { (height + 3).clamp(GATE_CLEAR + 3, GATE_CLEAR + 4) } else { height.max(LOWEST) };
     let mut voxels: Vec<(IVec3, Voxel)> = Vec::new();
     let mut put = |x: i32, y: i32, z: i32, v: Voxel| voxels.push((IVec3::new(x, y, z), v));
     let v = IVec3::new;
@@ -240,6 +242,11 @@ pub fn paint_lantern_spanning(s: &mut Shape, style: LampStyle, p: &Palette, at: 
         }
         for (x, z) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
             put(x, 0, z, p.stone_dark);
+        }
+        // The arms of the base go down a voxel too, so that where the ground falls away
+        // to one side they still stand on it rather than over it (#211).
+        for (x, z) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            put(x, -1, z, p.stone_dark);
         }
     }
     // The voxels first, turned as they go in; the fine parts after, in their own pass.
@@ -268,24 +275,25 @@ pub fn paint_lantern_spanning(s: &mut Shape, style: LampStyle, p: &Palette, at: 
             put(2, l, 0, mat::LANTERN);
         }
         LampStyle::Stone => {
-            // A tiered stone lantern.
-            for y in 1..=2 {
+            // A tiered stone lantern, its fire box at a head's height (#211).
+            let l = STONE_LAMP;
+            for y in 1..l - 1 {
                 put(0, y, 0, p.stone);
             }
             for (x, z) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                put(x, 3, z, p.stone_dark);
+                put(x, l - 1, z, p.stone_dark);
             }
-            put(0, 4, 0, mat::LANTERN);
+            put(0, l, 0, mat::LANTERN);
             for (x, z) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
-                put(x, 4, z, p.stone);
+                put(x, l, z, p.stone);
             }
             for x in -1..=1 {
                 for z in -1..=1 {
-                    put(x, 5, z, p.roof);
+                    put(x, l + 1, z, p.roof);
                 }
             }
-            put(0, 6, 0, p.roof);
-            put(0, 7, 0, p.stone);
+            put(0, l + 2, 0, p.roof);
+            put(0, l + 3, 0, p.stone);
         }
         LampStyle::Pair => {
             let (l, arm) = (h - 2, h + 1);
@@ -357,18 +365,19 @@ pub fn paint_lantern_spanning(s: &mut Shape, style: LampStyle, p: &Palette, at: 
             f.finial(v(0, arm + 1, 0), CELLS, iron, p.accent);
         }
         LampStyle::Stone => {
+            let l = STONE_LAMP;
             f.moulding(v(0, 1, 0), p.stone);
             // A latticed window in the fire box.
-            f.glazing(v(0, 4, 0), p.wood);
+            f.glazing(v(0, l, 0), p.wood);
             // A drip along the roof's edge, and its corners turned up.
-            f.put(v(0, 5, 0), (-5, 1, -5), (9, 3, 9), p.roof);
+            f.put(v(0, l + 1, 0), (-5, 1, -5), (9, 3, 9), p.roof);
             for (x, z) in [(-5, -5), (7, -5), (-5, 7), (7, 7)] {
-                f.put(v(0, 5, 0), (x, 3, z), (x + 2, 6, z + 2), p.roof);
+                f.put(v(0, l + 1, 0), (x, 3, z), (x + 2, 6, z + 2), p.roof);
             }
             // A jewel finial on the top stone.
-            f.put(v(0, 7, 0), (1, 4, 1), (3, 5, 3), p.stone_dark);
-            f.put(v(0, 7, 0), (0, 5, 0), (4, 7, 4), p.stone);
-            f.put(v(0, 7, 0), (1, 7, 1), (3, 9, 3), p.stone);
+            f.put(v(0, l + 3, 0), (1, 4, 1), (3, 5, 3), p.stone_dark);
+            f.put(v(0, l + 3, 0), (0, 5, 0), (4, 7, 4), p.stone);
+            f.put(v(0, l + 3, 0), (1, 7, 1), (3, 9, 3), p.stone);
         }
         LampStyle::Pair => {
             let (l, arm) = (h - 2, h + 1);
@@ -395,11 +404,15 @@ pub fn paint_lantern_spanning(s: &mut Shape, style: LampStyle, p: &Palette, at: 
             let a = stick_arm(h);
             let twine = mat::CLOTH_PALE;
             // A pole of two sticks driven into the ground, the second thinner and shorter,
-            // bound to the first in two places.
-            f.put(v(0, 0, 0), (1, -2, 1), (3, a * CELLS + 2, 3), p.wood);
-            f.put(v(0, 0, 0), (3, -2, 2), (4, (a - 1) * CELLS, 3), p.wood);
-            for y in [CELLS * 2, (a - 1) * CELLS - 3] {
-                f.put(v(0, 0, 0), (0, y, 0), (4, y + 1, 4), twine);
+            // bound to the first in two places. Driven a good way in, so that the pole
+            // still meets the ground where it falls away beside the trail (#211). The
+            // second stick is on the far side from the lamp, and the pole stops under the
+            // arm, and each binding stands clear of the lamp's frame, so that no face of
+            // one lies on a face of another and flickers against it.
+            f.put(v(0, 0, 0), (1, -2 * CELLS, 1), (3, a * CELLS, 3), p.wood);
+            f.put(v(0, 0, 0), (0, -2 * CELLS + 2, 2), (1, (a - 1) * CELLS, 3), p.wood);
+            for y in [CELLS * 2, a * CELLS - 17] {
+                f.put(v(0, 0, 0), (-1, y, 0), (4, y + 1, 4), twine);
             }
             // The arm, lashed across the top of the pole and out over the trail.
             f.put(v(0, a, 0), (0, 0, 1), (CELLS + 3, 1, 3), p.wood);
@@ -409,11 +422,19 @@ pub fn paint_lantern_spanning(s: &mut Shape, style: LampStyle, p: &Palette, at: 
     }
 }
 
-/// The layer of a stick lantern's arm, for a lantern `h` voxels tall: about two metres
-/// up, whatever the height asked for, as a pole of sticks is never tall.
+/// The layer of a stick lantern's arm, for a lantern `h` voxels tall: about three metres
+/// up whatever the height asked for, so that the lamp hung three voxels under it is at a
+/// head's height or a little over (#211), as a pole of sticks is never tall.
 fn stick_arm(h: i32) -> i32 {
-    h.clamp(5, 6)
+    h.clamp(7, 8)
 }
+
+/// The least height of a lantern's lamp, in voxels, but for a gate's and a stone
+/// lantern's: a post's lamp is on top of a post this tall, a hung lamp two below it, so
+/// that either burns at a head's height or over it (#211). It was 5, at shoulder height.
+const LOWEST: i32 = 7;
+/// The layer of a stone lantern's fire box: 2 to 2.4 metres up.
+const STONE_LAMP: i32 = 5;
 
 /// The fine parts of a lamp hung round the lit voxel `l` (which the caller fills with
 /// [`mat::LANTERN`]) from the underside of the voxel `drop` above it, as a crook's lamp
@@ -467,5 +488,103 @@ pub fn weather_stone(s: &mut Shape, rng: &mut Rng, p: &Palette, chip: f32) {
     for q in worn {
         let darker = if s.get(q) == Some(p.stone_dark) { p.stone } else { p.stone_dark };
         s.paint(q, darker);
+    }
+}
+
+/// Faces that would flicker against each other where they are drawn (#211): two fine
+/// parts with a face in the same plane, facing the same way and overlapping, or a fine
+/// part with a face lying on a face of a voxel that shows. The depth buffer cannot tell
+/// such faces apart, and whichever wins changes from pixel to pixel and frame to frame;
+/// even two of one material shade differently across their corners. Each is named, a
+/// line to a pair.
+#[cfg(test)]
+pub(crate) fn fighting(voxels: &[(IVec3, Voxel)], fine: &[PlantBox]) -> Vec<String> {
+    use std::collections::HashSet;
+    let solid: HashSet<IVec3> = voxels.iter().filter(|(_, v)| *v != voxel::AIR).map(|(q, _)| *q).collect();
+    let mut out = Vec::new();
+    // The rectangle of a face across the other two axes.
+    let span = |b: &PlantBox, a: usize| {
+        let (u, w) = ((a + 1) % 3, (a + 2) % 3);
+        ((b.lo[u], b.hi[u]), (b.lo[w], b.hi[w]))
+    };
+    let overlap = |p: (i32, i32), q: (i32, i32)| (p.1.min(q.1) - p.0.max(q.0)).max(0);
+    for (i, a) in fine.iter().enumerate() {
+        for axis in 0..3 {
+            let (au, aw) = span(a, axis);
+            for (j, b) in fine.iter().enumerate().skip(i + 1) {
+                let (bu, bw) = span(b, axis);
+                let area = overlap(au, bu) * overlap(aw, bw);
+                if area == 0 {
+                    continue;
+                }
+                for (side, pa, pb) in [("low", a.lo[axis], b.lo[axis]), ("high", a.hi[axis], b.hi[axis])] {
+                    if pa == pb {
+                        out.push(format!("fine {i} {:?}..{:?} and {j} {:?}..{:?}: {side} faces along axis {axis}", a.lo, a.hi, b.lo, b.hi));
+                    }
+                }
+            }
+            // Against a voxel: a fine face on a voxel boundary, over the shown face of a
+            // solid voxel it reaches into.
+            for (plane, step) in [(a.lo[axis], -1), (a.hi[axis], 1)] {
+                if plane.rem_euclid(CELLS) != 0 {
+                    continue;
+                }
+                let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+                for vu in au.0.div_euclid(CELLS)..=(au.1 - 1).div_euclid(CELLS) {
+                    for vw in aw.0.div_euclid(CELLS)..=(aw.1 - 1).div_euclid(CELLS) {
+                        let mut q = IVec3::ZERO;
+                        q[u] = vu;
+                        q[w] = vw;
+                        // The voxel inside the box at the face, and the one beyond it.
+                        q[axis] = if step > 0 { plane / CELLS - 1 } else { plane / CELLS };
+                        let mut beyond = q;
+                        beyond[axis] += step;
+                        if solid.contains(&q) && !solid.contains(&beyond) {
+                            out.push(format!("fine {i} {:?}..{:?} lies on the face of voxel {q}", a.lo, a.hi));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{biome::Biome, features::landmarks::Palette};
+
+    #[test]
+    fn no_lamp_has_faces_that_flicker() {
+        let mut bad = Vec::new();
+        for biome in [Biome::Desert, Biome::Deciduous, Biome::Taiga] {
+            let p = Palette::of(biome);
+            for style in [LampStyle::Post, LampStyle::Crook, LampStyle::Stone, LampStyle::Pair, LampStyle::Gate, LampStyle::Stick] {
+                for height in 3..=10 {
+                    for turns in 0..4 {
+                        let (voxels, fine) = lantern_parts(style, &p, height, turns);
+                        let found = fighting(&voxels, &fine);
+                        if !found.is_empty() && !bad.iter().any(|(s, _): &(LampStyle, _)| *s == style) {
+                            bad.push((style, format!("{style:?} {height} turned {turns}:\n{}", found.join("\n"))));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.into_iter().map(|b| b.1).collect::<Vec<_>>().join("\n"));
+    }
+
+    #[test]
+    fn the_pot_over_a_hut_hearth_has_no_faces_that_flicker() {
+        use crate::features::fittings::{self, Fitting};
+        for biome in [Biome::Desert, Biome::Deciduous, Biome::Taiga] {
+            let p = Palette::of(biome);
+            for seed in 0..8 {
+                let f = fittings::build(Fitting::HutHearth, &p, seed, false);
+                let bad = fighting(&f.voxels, &f.fine);
+                assert!(bad.is_empty(), "{biome:?} {seed}:\n{}", bad.join("\n"));
+            }
+        }
     }
 }
