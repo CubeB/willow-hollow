@@ -237,7 +237,8 @@ mod tests {
         let mut talk = t.open();
         assert!(is_traveller(talk.who));
         assert!(t.choose(&mut talk, 0) && talk.asked.is_some());
-        assert!(!t.choose(&mut talk, talk.choices.len() - 1));
+        let last = talk.choices.len() - 1;
+        assert!(!t.choose(&mut talk, last));
     }
 
     #[test]
