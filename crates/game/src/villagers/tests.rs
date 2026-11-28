@@ -369,29 +369,40 @@ fn a_town_full_of_people_is_drawn_within_its_budget() {
             }
             println!("{} at {hour}: {d:?}, {} in sight", town.name, v.seen().len());
         }
-        // At night nobody is out, and nobody is drawn but from inside.
+        // At night nobody is out, and those indoors are drawn only from near by.
         let mut out = Vec::new();
-        v.draw(centre, centre + DVec3::Y * m(30.0) as f64, 2.0, &mut out);
+        v.draw(centre, centre + DVec3::Y * m(INDOOR_SIGHT + 30.0) as f64, 2.0, &mut out);
         assert_eq!(v.drawn.boxes, 0, "{}", town.name);
     }
 }
 
 #[test]
-fn someone_indoors_is_seen_only_from_inside() {
+fn someone_indoors_is_seen_from_near_by_but_greeted_only_from_inside() {
     let town = &towns()[0];
     let mut v = Villagers::new();
     v.add(Town::build(continent(), SEED, (0, 0), town.k).unwrap(), WORKDAY, 0);
     let r = &town.residents[0];
     let b = &town.plots[r.home];
     let bed = town.origin + r.bed.at.as_dvec3();
-    // From the doorway inside, at night, they are in bed; from the lane, they are not.
+    // From the doorway inside, at night, they are in bed.
     let inside = town.origin + (b.doorway - Vec3::new(b.out.x, 0.0, b.out.y) * 1.5).as_dvec3();
     let mut out = Vec::new();
     v.draw(inside, inside + DVec3::Y * m(1.6) as f64, 2.0, &mut out);
-    assert!(v.seen().iter().any(|f| f.who.n == r.n && f.task == Some(Task::Lie)), "{} not seen in bed at {bed}", r.person.name);
+    assert!(v.seen().iter().any(|f| f.who.n == r.n && f.task == Some(Task::Lie) && !f.apart), "{} not seen in bed at {bed}", r.person.name);
+    // From the lane before the door they are there too, through the door and windows,
+    // rather than coming into being as the player steps in (#214); but not to be greeted
+    // through the wall.
     let out_there = town.origin + town.places[b.place].at.as_dvec3() + DVec3::new(b.out.x as f64, 0.0, b.out.y as f64) * 4.0;
     v.draw(out_there, out_there + DVec3::Y * m(1.6) as f64, 2.0, &mut out);
-    assert!(v.seen().is_empty());
+    assert!(v.seen().iter().any(|f| f.who.n == r.n && f.apart), "{} not seen from the lane", r.person.name);
+    assert!(v.seen().iter().all(|f| f.inside.is_none() || f.apart));
+    if let Some((who, _)) = v.within_reach(out_there) {
+        assert!(v.seen().iter().any(|f| f.who == who && !f.apart), "greeted through a wall");
+    }
+    // Well off, they are not drawn.
+    let far = out_there + DVec3::new(b.out.x as f64, 0.0, b.out.y as f64) * m(INDOOR_SIGHT + 10.0) as f64;
+    v.draw(far, far + DVec3::Y * m(1.6) as f64, 2.0, &mut out);
+    assert!(!v.seen().iter().any(|f| f.who.n == r.n));
 }
 
 #[test]

@@ -2705,6 +2705,8 @@ impl Running {
         self.sub.lap(6);
         self.voxels.trim(self.camera.pos);
         self.particles.update(dt, &surroundings, &mut self.voxels.lazily());
+        // The clothes of every figure drawn this frame blow in the same wind (#214).
+        character::set_air(self.particles.wind.vector, self.last_frame.duration_since(self.start).as_secs_f32());
         self.sub.lap(7);
         let around = crows::Around {
             camera: self.camera.pos,
@@ -3429,6 +3431,10 @@ fn main() -> Result<()> {
                 character::Gait::gliding(facing)
             } else if opts.figure_furl > 0.0 {
                 character::Gait::reaching(facing, opts.figure_furl)
+            } else if let Some(t) = std::env::var("VOXEL_CLOCK").ok().and_then(|v| v.parse::<f32>().ok()) {
+                // As far into the stride as that many seconds of going takes it, so that
+                // stills at two clocks show the stride and what swings with it (#214).
+                character::Gait::striding_at(facing, opts.figure_speed, t * opts.figure_speed / 0.7)
             } else {
                 character::Gait::striding(facing, opts.figure_speed)
             };
@@ -3525,6 +3531,15 @@ fn main() -> Result<()> {
         let mut props = Vec::new();
         for boat in fleet.boats() {
             vehicles::draw_boat(boat.pos, boat.heading, 0.0, camera.pos, &mut props);
+        }
+        // Every figure's clothes blow in the wind as it is at the renderer's clock (#214).
+        {
+            let clock = std::env::var("VOXEL_CLOCK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.6);
+            let mut air = particles::Wind::new();
+            air.storm = weather.now.storm;
+            air.update(clock as f64, 0.0);
+            log::info!("the wind on the figures: {:.2} m/s toward {:.0} degrees", air.vector.length(), air.vector.z.atan2(air.vector.x).to_degrees().rem_euclid(360.0));
+            character::set_air(air.vector, clock);
         }
         // The player as they look: the wanderer, unless a roll is given (#204).
         let own = opts.figure_look.as_ref().map_or_else(figure::Figure::default, figure::Figure::rolled);
@@ -3741,7 +3756,7 @@ fn main() -> Result<()> {
         folk.draw(foot, camera.pos, env.time, &mut props);
         let mut greeted = None;
         if opts.shot_greet {
-            let nearest = folk.seen().iter().filter(|f| f.task != Some(character::Task::Lie)).min_by(|a, b| a.feet.distance(foot).total_cmp(&b.feet.distance(foot))).map(|f| f.who);
+            let nearest = folk.seen().iter().filter(|f| f.task != Some(character::Task::Lie) && !f.apart).min_by(|a, b| a.feet.distance(foot).total_cmp(&b.feet.distance(foot))).map(|f| f.who);
             match nearest.and_then(|who| folk.greet(who, foot, 0, env.time, env.date)) {
                 Some(said) => {
                     log::info!("greeted {} of {}: {}", said.name, said.town, said.line);
@@ -3754,7 +3769,7 @@ fn main() -> Result<()> {
         }
         // Or talked with, the talk window over the view (#204).
         if let Some(said) = opts.shot_talk.filter(|_| talked.is_none()) {
-            let nearest = folk.seen().iter().filter(|f| f.task != Some(character::Task::Lie)).min_by(|a, b| a.feet.distance(foot).total_cmp(&b.feet.distance(foot))).map(|f| f.who);
+            let nearest = folk.seen().iter().filter(|f| f.task != Some(character::Task::Lie) && !f.apart).min_by(|a, b| a.feet.distance(foot).total_cmp(&b.feet.distance(foot))).map(|f| f.who);
             match nearest.and_then(|who| Some((who, folk.greet(who, foot, 0, env.time, env.date)?))) {
                 Some((who, greeting)) => {
                     folk.talking(Some(who));

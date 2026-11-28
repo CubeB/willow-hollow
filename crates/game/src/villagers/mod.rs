@@ -9,8 +9,9 @@
 //! function of the settlement and the day (day.rs), so wherever and whenever the player
 //! comes, the same people are in the same places. They walk only along the settlement's
 //! lanes and the paths from its doors (lanes.rs), and are seen walking only near: further
-//! off each is shown where they are going. Indoors they are out of sight unless the
-//! player is in there with them.
+//! off each is shown where they are going. Indoors they are seen through the door and
+//! the windows from near by (#214), as the walls let them be, and from anywhere in the
+//! room by a player in there with them.
 
 // Keeping out of each other's way as they walk (#206).
 pub mod avoid;
@@ -65,6 +66,11 @@ pub const FAR_BOXES: usize = 10;
 /// How far people are seen walking along the lanes, in metres; beyond, each is shown
 /// where they are going, or not at all if that is indoors.
 pub const WALK_SIGHT: f32 = 150.0;
+/// How near someone indoors is drawn to a player who is not in there with them, in
+/// metres: near enough to be seen through a door or a window before the player goes in,
+/// rather than coming into being as they step over the threshold (#214). The walls hide
+/// them otherwise, so further off they would cost boxes and show nothing.
+pub const INDOOR_SIGHT: f32 = 30.0;
 /// How near the edge of a settlement the player comes before its people are made, and
 /// how far beyond it they are let go, in metres.
 const COME: f32 = 250.0;
@@ -152,6 +158,9 @@ pub struct Figure {
     pub inside: Option<usize>,
     /// How far into what they are at they are, coming to it or leaving it (motion.rs).
     pub ease: motion::Ease,
+    /// Indoors where the player is not, and so seen only through the door and windows:
+    /// not to be greeted through the wall (#214).
+    pub apart: bool,
 }
 
 /// What was drawn last frame.
@@ -214,6 +223,8 @@ pub struct Villagers {
     /// keeps from one frame to the next, so as not to allocate afresh.
     placed: Vec<Option<(Placed, State)>>,
     scratch: avoid::Scratch,
+    /// How the hems of those drawn whole lag their turning (#214).
+    hems: motion::Hems,
 }
 
 impl Default for Villagers {
@@ -279,6 +290,7 @@ impl Villagers {
             dressed: 0,
             placed: Vec::new(),
             scratch: avoid::Scratch::default(),
+            hems: motion::Hems::default(),
         }
     }
 
@@ -465,11 +477,10 @@ impl Villagers {
                     let within = |s: &day::Stay| s.spot.inside.filter(|&k| town.plots.get(k).is_some_and(|b| b.holds(f.0)));
                     f.6 = within(&plan.stays[i]).or_else(|| within(&plan.stays[i + 1]));
                 }
-                // Indoors, only for someone in there with them.
-                if f.6.is_some() && f.6 != indoors {
-                    continue;
-                }
-                if f.0.distance(eye) > reach {
+                // Indoors, seen from anywhere by someone in there with them; by anyone else
+                // only from near by, through the door or a window (#214).
+                let apart = f.6.is_some() && f.6 != indoors;
+                if f.0.distance(eye) > if apart { m(INDOOR_SIGHT) } else { reach } {
                     continue;
                 }
                 let who = Who { cell: town.cell, k: town.k, n: r.n, id: r.id };
@@ -508,7 +519,7 @@ impl Villagers {
                     }
                     _ => motion::being(&near.plans[r.n], &near.routes, r.n, hour, own, f.1, f.2),
                 };
-                self.seen.push(Figure { who, feet: town.origin + f.0.as_dvec3(), facing: b.facing, task: b.task, stride: f.3, carried: f.4, stool: f.5, inside: f.6, ease: b.ease });
+                self.seen.push(Figure { who, feet: town.origin + f.0.as_dvec3(), facing: b.facing, task: b.task, stride: f.3, carried: f.4, stool: f.5, inside: f.6, ease: b.ease, apart });
             }
         }
         self.seen.sort_by(|a, b| a.feet.distance_squared(cam).total_cmp(&b.feet.distance_squared(cam)));
@@ -532,7 +543,8 @@ impl Villagers {
             // The one talking to the player goes on talking while the world's time is held.
             let clock = if self.stopped.as_ref().is_some_and(|s| s.who == f.who) { self.real } else { self.clock };
             if whole && out.len() - from + FIGURE_BOXES <= MOST_BOXES {
-                draw_one(r, f, clock, cam, out);
+                let lag = self.hems.lag(f.who, f.facing, self.real);
+                draw_one(r, f, clock, lag, cam, out);
                 drawn.near += 1;
             } else if !whole && drawn.far < MOST_FAR && f.task != Some(Task::Lie) && out.len() - from + FAR_BOXES <= MOST_BOXES {
                 let start = out.len();
@@ -545,6 +557,7 @@ impl Villagers {
         }
         drawn.boxes = out.len() - from;
         self.drawn = drawn;
+        self.hems.forget(self.real);
     }
 
     /// The board looked at along `forward` from `eye`, near enough to read (#207): which
@@ -597,7 +610,7 @@ impl Villagers {
         let reach = m64(GREET_REACH as f64);
         self.seen
             .iter()
-            .filter(|f| f.task != Some(Task::Lie))
+            .filter(|f| f.task != Some(Task::Lie) && !f.apart)
             .map(|f| (f, (f.feet.x - feet.x).hypot(f.feet.z - feet.z)))
             .filter(|(f, d)| *d < reach && (f.feet.y - feet.y).abs() < m64(1.6))
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -869,10 +882,12 @@ fn pose_of(r: &Resident, f: &Figure, clock: f32) -> (DVec3, character::Pose) {
     motion::posed(r, f, clock, phase)
 }
 
-/// Draws `f`, someone of `r`, whole.
-fn draw_one(r: &Resident, f: &Figure, clock: f32, cam: DVec3, out: &mut Vec<ParticleInstance>) {
+/// Draws `f`, someone of `r`, whole, the hem of what they wear lagging their turning by
+/// `lag` (#214).
+fn draw_one(r: &Resident, f: &Figure, clock: f32, lag: f32, cam: DVec3, out: &mut Vec<ParticleInstance>) {
     let look = character::Look { carried: f.carried, ..r.person.look };
-    let (feet, pose) = pose_of(r, f, clock);
+    let (feet, mut pose) = pose_of(r, f, clock);
+    pose.cloth[2] += lag;
     if let (true, Some(t)) = (f.stool, f.task) {
         // Where it stands, whether they are sat on it yet or still before it.
         character::draw_stool(f.feet - character::before_seat(t, &r.person.look.build, f.facing, f.ease.into), f.facing, cam, out);

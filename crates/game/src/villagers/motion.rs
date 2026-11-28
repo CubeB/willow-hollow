@@ -8,11 +8,13 @@
 //! as it was before: the end of a walk is someone stood still, and so is the start of
 //! whatever they came to do, so the two meet whatever either is.
 
+use std::collections::HashMap;
+
 use glam::{DVec3, Vec3};
 use worldgen::scale::m;
 
 use super::{
-    Figure, STEP_SPEED,
+    Figure, STEP_SPEED, Who,
     avoid::Routes,
     day::{self, Now, Plan},
     town::{Resident, Spot},
@@ -232,6 +234,35 @@ pub fn posed(r: &Resident, f: &Figure, clock: f32, phase: f32) -> (DVec3, Pose) 
         return (f.feet, character::planted(&mine));
     }
     (f.feet, character::planted(&stood().toward(&mine, f.ease.into)))
+}
+
+/// How far the hem of what each of those drawn whole wears lags their turning (#214): the
+/// one thing about how they are drawn that is kept from one frame to the next, as a
+/// swing that follows a turn cannot be told from the moment alone. Each hem hangs on its
+/// spring from the way they face (see [`character::swung`]).
+#[derive(Default)]
+pub struct Hems {
+    /// By who: the hem's facing and how fast it turns, and when it was last drawn.
+    at: HashMap<Who, ((f32, f32), f32)>,
+}
+
+impl Hems {
+    /// How far the hem of `who`, drawn facing `facing` at `now` seconds, lags them (see
+    /// [`Pose::cloth`]). Someone not drawn a moment ago starts with it hanging still.
+    pub fn lag(&mut self, who: Who, facing: f32, now: f32) -> f32 {
+        let e = self.at.entry(who).or_insert(((facing, 0.0), now));
+        let dt = now - e.1;
+        e.0 = if (0.0..0.5).contains(&dt) { character::swung(e.0, facing, dt) } else { (facing, 0.0) };
+        e.1 = now;
+        character::lagging(e.0.0, facing)
+    }
+
+    /// Lets go of those not drawn for a while.
+    pub fn forget(&mut self, now: f32) {
+        if self.at.len() > 2 * super::MOST_NEAR {
+            self.at.retain(|_, e| (0.0..1.0).contains(&(now - e.1)));
+        }
+    }
 }
 
 /// The pose `f`'s task or walk has them in, before what they carry is put in it.

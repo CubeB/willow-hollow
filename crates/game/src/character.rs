@@ -10,6 +10,8 @@
 //!
 //! In the figure's own frame x is to its left hand side, y up from the feet, z ahead.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use glam::{DVec3, Vec2, Vec3};
 use worldgen::scale::m;
 
@@ -331,16 +333,23 @@ pub struct Pose {
     /// its joint: a quarter turn back (minus) for someone lying in bed, less while they lie
     /// down or get up. Only the settlements' people lie down; for the player it is 0.
     pub lie: f32,
+    /// How the hem of a skirt and the foot of a cloak hang from the going (#214): how far
+    /// they swing out to the figure's left (its own x; the roll of what hangs, in
+    /// radians), how far they are left trailing behind (pitched back), and how far they
+    /// lag a turn of the body (turned about the upright, as `head` is). The wind is added
+    /// as they are drawn.
+    pub cloth: [f32; 3],
 }
 
 impl Pose {
-    fn values(&self) -> [f32; 14] {
+    fn values(&self) -> [f32; 17] {
         let p = self;
-        [p.leg[0], p.leg[1], p.shin[0], p.shin[1], p.arm[0], p.arm[1], p.fore[0], p.fore[1], p.head, p.lift, p.lean, p.jiggle[0], p.jiggle[1], p.lie]
+        let c = p.cloth;
+        [p.leg[0], p.leg[1], p.shin[0], p.shin[1], p.arm[0], p.arm[1], p.fore[0], p.fore[1], p.head, p.lift, p.lean, p.jiggle[0], p.jiggle[1], p.lie, c[0], c[1], c[2]]
     }
 
-    fn from_values(v: [f32; 14]) -> Self {
-        Self { leg: [v[0], v[1]], shin: [v[2], v[3]], arm: [v[4], v[5]], fore: [v[6], v[7]], head: v[8], lift: v[9], lean: v[10], jiggle: [v[11], v[12]], lie: v[13] }
+    fn from_values(v: [f32; 17]) -> Self {
+        Self { leg: [v[0], v[1]], shin: [v[2], v[3]], arm: [v[4], v[5]], fore: [v[6], v[7]], head: v[8], lift: v[9], lean: v[10], jiggle: [v[11], v[12]], lie: v[13], cloth: [v[14], v[15], v[16]] }
     }
 
     /// Part of the way from this pose to `other`.
@@ -388,6 +397,9 @@ pub struct Gait {
     /// How fast the body was rising a moment ago, in metres a second, and its lift then.
     rising: f32,
     lifted: f32,
+    /// Which way the hem of what hangs from the body faces, and how fast it is turning:
+    /// hung on a spring from the body, it lags a turn and swings on past it (#214).
+    hem: (f32, f32),
 }
 
 /// The springs the pack and the furled glider hang on: how fast each swings (radians a
@@ -398,6 +410,38 @@ const THROW: f32 = 0.05;
 /// The arm that reaches for the furled glider on the back: at the shoulder and the
 /// elbow, as the rod leaves the back.
 const STOW: (f32, f32) = (-3.5, -1.3);
+
+/// How the hem of what hangs from a figure follows its turning (#214): how fast it swings
+/// about the way the body faces (radians a second) and how soon it settles, as the
+/// springs above; and the furthest it lags, in radians, past which it is dragged round.
+const HEM: (f32, f32) = (7.0, 0.35);
+const MOST_LAG: f32 = 0.3;
+
+/// How far the hem facing `hem` lags the body facing `facing`, as a turn about the
+/// upright of what hangs (see [`Pose::cloth`]), within [`MOST_LAG`].
+pub fn lagging(hem: f32, facing: f32) -> f32 {
+    let pi = std::f32::consts::PI;
+    ((hem - facing + pi).rem_euclid(2.0 * pi) - pi).clamp(-MOST_LAG, MOST_LAG)
+}
+
+/// The hem `(facing, speed)` `dt` seconds on, hung on its spring from a body facing
+/// `facing`.
+pub fn swung(hem: (f32, f32), facing: f32, dt: f32) -> (f32, f32) {
+    let (mut at, mut speed) = hem;
+    if !(dt > 0.0) || !at.is_finite() || !speed.is_finite() {
+        return if dt > 0.0 { (facing, 0.0) } else { hem };
+    }
+    // Kept within its furthest lag, nearest the body's own way round.
+    at = facing + lagging(at, facing);
+    let (swing, settle) = HEM;
+    let steps = (dt * 120.0).ceil().clamp(1.0, 60.0) as u32;
+    let h = dt / steps as f32;
+    for _ in 0..steps {
+        speed += (-swing * swing * (at - facing) - 2.0 * settle * swing * speed) * h;
+        at += speed * h;
+    }
+    (facing + lagging(at, facing), speed)
+}
 
 /// Metres a second below which a figure is only shuffling, and at which it is running
 /// flat out.
@@ -416,13 +460,14 @@ pub fn grip() -> (f32, f32) {
 
 impl Gait {
     pub fn new(facing: f32) -> Self {
-        Self { phase: 0.0, clock: 0.0, pose: Pose::default(), facing, carried: [(0.0, 0.0); 2], rising: 0.0, lifted: 0.0 }
+        Self { phase: 0.0, clock: 0.0, pose: Pose::default(), facing, carried: [(0.0, 0.0); 2], rising: 0.0, lifted: 0.0, hem: (facing, 0.0) }
     }
 
     pub fn pose(&self) -> Pose {
         // The pack rides up and down; the rod, hung by its top, swings like a pendulum.
         let jiggle = [m(self.carried[0].0), self.carried[1].0 * 5.0];
-        Pose { jiggle, ..self.pose }
+        let c = self.pose.cloth;
+        Pose { jiggle, cloth: [c[0], c[1], c[2] + lagging(self.hem.0, self.facing)], ..self.pose }
     }
 
     /// The pose for `doing` while the glider is being taken from the back or put away:
@@ -467,6 +512,11 @@ impl Gait {
                     lean: 0.04 + 0.22 * run,
                     jiggle: [0.0; 2],
                     lie: 0.0,
+                    // A skirt's hem swings from side to side once to every two steps, a
+                    // quarter of a stride behind the legs, as the weight goes from one foot
+                    // to the other; it lifts a little at each footfall, and the faster the
+                    // going the further it and a cloak's foot are left behind.
+                    cloth: [0.45 * a * c, 0.1 * (speed / SHUFFLE).min(1.0) + 0.3 * run + 0.04 * (2.0 * self.phase).sin(), 0.0],
                 }
             }
             Doing::Afoot(_) => Pose {
@@ -532,12 +582,21 @@ impl Gait {
             let turn = (heading - self.facing + pi).rem_euclid(2.0 * pi) - pi;
             self.facing += turn * if held { 1.0 } else { ease(10.0) };
         }
+        self.hem = swung(self.hem, self.facing, dt);
     }
 
     /// A figure caught in mid stride at `speed` metres a second, for a still.
     pub fn striding(facing: f32, speed: f32) -> Self {
         let mut g = Self { phase: 0.9, ..Self::new(facing) };
         g.pose = g.wanted(Doing::Afoot(speed));
+        g
+    }
+
+    /// A figure `steps` into its stride at `speed` metres a second, for a still: two stills
+    /// at different steps show how it moves (#214).
+    pub fn striding_at(facing: f32, speed: f32, steps: f32) -> Self {
+        let mut g = Self::new(facing);
+        g.update(Doing::Afoot(speed), steps, None, false, None, 0.0, 0.0);
         g
     }
 
@@ -744,6 +803,12 @@ pub fn carrying(carried: Carried, task: Option<Task>, pose: &Pose) -> Pose {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option<f32>, task: Option<Task>, posed: bool, cam: DVec3, out: &mut Vec<ParticleInstance>) {
+    draw_in(look, feet, facing, pose, furled, task, posed, air(), cam, out);
+}
+
+/// As [`draw_doing`], in `air`.
+#[allow(clippy::too_many_arguments)]
+fn draw_in(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option<f32>, task: Option<Task>, posed: bool, air: Air, cam: DVec3, out: &mut Vec<ParticleInstance>) {
     // A tool being worked with is in the hands, which go where the task puts them.
     let in_use = task.is_some_and(|t| t.in_use(look.carried));
     let pose = &if in_use || posed { *pose } else { holding(look.carried, pose) };
@@ -784,11 +849,11 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
         part(shoulder, pose.arm[k], 0.0, &[([-0.5 * arm, -2.5, -arm], [arm, 3.0, 2.0 * arm], look.top)]);
         let elbow = along(shoulder, pose.arm[k], 2.5);
         let sleeve = if look.rolled { shade(look.skin, 0.97) } else { shade(look.top, 0.94) };
-        // Someone of the settlements has the forearm a hair narrower than the upper arm, so
-        // that where the two cross at a bent elbow their sides are not in one plane, which
-        // flickers between the sleeve and the upper arm as the view moves (#204). The
-        // player is drawn as ever.
-        let (w, d) = if posed || task.is_some() { (0.5 * arm - INSET, arm - INSET) } else { (0.5 * arm, arm) };
+        // The forearm is a hair narrower than the upper arm, so that where the two cross at
+        // a bent elbow their sides are not in one plane, which flickers between the sleeve
+        // and the upper arm as the view moves: the settlements' people's (#204) and the
+        // player's own (#214).
+        let (w, d) = (0.5 * arm - INSET, arm - INSET);
         part(elbow, pose.arm[k] + pose.fore[k], 0.0, &[([-w, -2.0, -d], [2.0 * w, 2.0, 2.0 * d], sleeve), ([-w, -3.0, -d], [2.0 * w, 1.0, 2.0 * d], look.skin)]);
     }
 
@@ -911,6 +976,10 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
     // A skirt hangs from the hips in two tiers, the lower flared. It goes with both legs,
     // and deepens as the stride opens so they stay inside it; the apron on its front.
     let spread = (pose.leg[0] - pose.leg[1]).abs();
+    // What hangs free is swung by the going and the wind (#214); drawn last, as it is
+    // rolled aside, which the parts above are not.
+    let blow = blown(pose, facing, feet, air);
+    let mut hung: [Option<(Vec3, f32, f32, f32, Piece)>; 2] = [None; 2];
     let hem = look.garment.hem();
     let upper = hem.min(4.0);
     let front = deep + 0.15 + spread * 0.3;
@@ -963,14 +1032,48 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
             let (knee, long) = (along(hips, swing, upper), hem - upper);
             // Hung, unless that reaches the ground: then swung out along the legs, as
             // far as it must be to clear it.
-            let hung = swing * 0.3;
+            let hung_at = swing * 0.3;
             let need = ((knee.y - ground) / long).clamp(0.0, 1.0).acos();
-            let pitch = if need > hung.abs() { need.copysign(swing) } else { hung };
+            let pitch = if need > hung_at.abs() { need.copysign(swing) } else { hung_at };
             let shin = |k: usize| along(kneed(k), pose.leg[k] + pose.shin[k], hem - 4.0);
-            let (b, f) = room(knee, pitch, &[thigh(0), thigh(1), kneed(0), kneed(1), shin(0), shin(1)]);
-            let (back, fore) = sides(knee, pitch, long, flare.max(b).max(f));
-            let (back, fore) = (back.min(flare.max(b)), fore.min(flare.max(f)));
-            part(knee, pitch, 0.0, &[([-2.0 * g - 0.3, -long, -back], [4.0 * g + 0.6, long + 0.3, back + fore], shade(cloth, 0.96))]);
+            let legs = [thigh(0), thigh(1), kneed(0), kneed(1), shin(0), shin(1)];
+            // How deep a band of it hung from `joint` at `pitch`, `down` long, is behind and
+            // before the line it hangs along.
+            let deeps = |joint: Vec3, pitch: f32, down: f32| {
+                let (b, f) = room(joint, pitch, &legs);
+                let (back, fore) = sides(joint, pitch, down, flare.max(b).max(f));
+                (back.min(flare.max(b)), fore.min(flare.max(f)))
+            };
+            let half = 2.0 * g + 0.3;
+            let lower = shade(cloth, 0.96);
+            // Hanging free, its hem swings with the going, the turning and the wind (#214),
+            // in two bands, the lower swung the further: each stands out on the side it
+            // swings from as far as it has swung, so that no leg comes out from under it.
+            // Sat, or resting on the ground, it lies as it is.
+            let swings = blow != [0.0; 3] && pose.lie == 0.0 && swing.abs() < 0.6 && need <= hung_at.abs();
+            if swings {
+                let [sway, trail, twist] = blow;
+                let top = long * 0.45;
+                // A band hung from `joint`, `down` long, rolled aside and turned to lag a
+                // turn: it stands out beside as far as its roll takes it, and all round as
+                // far as its turn brings a corner in, so that the legs stay inside it.
+                let band = |joint: Vec3, pitch: f32, turn: f32, roll: f32, down: f32| {
+                    let (back, fore) = deeps(joint, pitch, down);
+                    let ends = [joint.x, joint.x + down * roll.sin()];
+                    let (left, right) = (ends[0].max(ends[1]).max(0.0), (-ends[0]).max(-ends[1]).max(0.0));
+                    let turned = turn.sin().abs();
+                    let aside = back.max(fore) * turned;
+                    let (back, fore) = (back + half * turned, fore + half * turned);
+                    Some((joint, pitch, turn, roll, ([-half - left - aside, -down, -back], [2.0 * (half + aside) + left + right, down + 0.3, back + fore], lower)))
+                };
+                let (p1, r1, t1) = (pitch + 0.35 * trail, 0.35 * sway, 0.25 * twist);
+                hung[0] = band(knee, p1, t1, r1, top);
+                let joint = hinge(knee, p1, t1, r1, top);
+                hung[1] = band(joint, pitch + trail, 0.5 * twist, sway, long - top);
+            } else {
+                let (back, fore) = deeps(knee, pitch, long);
+                part(knee, pitch, 0.0, &[([-half, -long, -back], [2.0 * half, long + 0.3, back + fore], lower)]);
+            }
         }
     } else if matches!(look.layer, Layer::Apron | Layer::Bib) {
         // Over trousers it rides on the leading thigh, which would push through it.
@@ -983,12 +1086,21 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
         let length = 14.3 - 3.2;
         // An arm swung back takes it back with it, rather than going through it.
         let flare = flare.max(pose.arm[0]).max(pose.arm[1]);
-        part(
-            leant(Vec3::new(0.0, 14.3, -deep - 0.12)),
-            flare,
-            0.0,
-            &[([-wide + 0.75, -length, -0.26], [2.0 * wide - 1.5, length + 0.2, 0.26], shade(look.over, 0.95))],
-        );
+        let joint = leant(Vec3::new(0.0, 14.3, -deep - 0.12));
+        let colour = shade(look.over, 0.95);
+        let (lo, across) = (-wide + 0.75, 2.0 * wide - 1.5);
+        if blow == [0.0; 3] || pose.lie != 0.0 {
+            part(joint, flare, 0.0, &[([lo, -length, -0.26], [across, length + 0.2, 0.26], colour)]);
+        } else {
+            // Its lower half hung from the upper, left further behind, swinging aside and
+            // lagging a turn (#214); never brought in toward the legs, so that pressed by a
+            // wind from behind it only sways.
+            let [sway, trail, twist] = blow;
+            let top = length * 0.5;
+            part(joint, flare, 0.0, &[([lo, -top, -0.26], [across, top + 0.2, 0.26], colour)]);
+            let knot = along(joint, flare, top);
+            hung[1] = Some((knot, flare + trail.max(0.0) * 1.2 + 0.04, twist * 0.8, sway * 0.8, ([lo, top - length, -0.26], [across, length - top + 0.25, 0.26], shade(colour, 0.97))));
+        }
     }
 
     // What is carried: on the shoulder, in a hand, or slung.
@@ -1152,6 +1264,65 @@ fn draw_doing(look: &Look, feet: DVec3, facing: f32, pose: &Pose, furled: Option
         frame.part(out, h, -0.7, 0.0, 0.0, &[([-4.0, -0.35, -1.2], [4.0, 0.22, 2.6], shade(LEATHER, 0.8)), ([-3.9, -0.13, -1.1], [3.8, 0.1, 2.4], PAGE)]);
         frame.part(out, hand(0), pose.arm[0] + pose.fore[0], 0.0, 0.0, &[([-0.08, -1.3, -0.08], [0.16, 1.1, 0.16], shade(WOOD, 0.6))]);
     }
+    for (joint, pitch, turn, roll, piece) in hung.into_iter().flatten() {
+        frame.part(out, joint, pitch, turn, roll, &[piece]);
+    }
+}
+
+/// Where the foot of a part `down` cells long hung from `joint` comes to, pitched, turned
+/// and rolled as [`Frame::part`] has it.
+fn hinge(joint: Vec3, pitch: f32, turn: f32, roll: f32, down: f32) -> Vec3 {
+    let (sr, cr) = roll.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let (st, ct) = turn.sin_cos();
+    let p = Vec3::new(down * sr, -down * cr, 0.0);
+    let p = Vec3::new(p.x, p.y * cp, p.y * sp);
+    joint + Vec3::new(p.x * ct - p.z * st, p.y, p.x * st + p.z * ct)
+}
+
+/// The wind that blows the figures' clothes, along the world's x and z, and the clock its
+/// gusts go by, as set for the frame (#214).
+static AIR: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+
+/// Sets the wind the figures' clothes are blown by from now on (the particles' wind, as
+/// `particles::Wind::vector` has it), and the clock they flutter by, in seconds.
+pub fn set_air(wind: Vec3, clock: f32) {
+    let v = [wind.x, wind.z, clock].map(|v| if v.is_finite() { v } else { 0.0 });
+    for (a, v) in AIR.iter().zip(v) {
+        a.store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The wind and the clock last set.
+fn air() -> Air {
+    let [x, z, t]: [f32; 3] = std::array::from_fn(|k| f32::from_bits(AIR[k].load(Ordering::Relaxed)));
+    Air { wind: Vec2::new(x, z), clock: t }
+}
+
+/// The wind on the figures, along the world's x and z, and the clock it gusts by.
+#[derive(Clone, Copy, Default, Debug)]
+struct Air {
+    wind: Vec2,
+    clock: f32,
+}
+
+/// How what hangs from a figure in `pose` facing `facing` with its feet at `feet` swings
+/// in `air` (see [`Pose::cloth`]): the going's own swing, with a wind across blowing it
+/// aside, a wind ahead holding it back and one behind bringing it forward, and in any
+/// wind a flutter, each figure in its own time.
+fn blown(pose: &Pose, facing: f32, feet: DVec3, air: Air) -> [f32; 3] {
+    let (s, c) = facing.sin_cos();
+    // The figure's left (its own x) and ahead (its own z), along the world's x and z.
+    let (left, ahead) = (Vec2::new(s, -c), Vec2::new(c, s));
+    let strength = air.wind.length().min(9.0);
+    let own = (feet.x * 0.37 + feet.z * 0.61).rem_euclid(std::f64::consts::TAU) as f32;
+    let flutter = strength * (0.03 * (air.clock * 6.3 + own).sin() + 0.015 * (air.clock * 11.7 + 2.0 * own).sin());
+    let [sway, trail, twist] = pose.cloth;
+    [
+        (sway + 0.08 * air.wind.dot(left) + flutter).clamp(-0.4, 0.4),
+        (trail - 0.08 * air.wind.dot(ahead) + 0.4 * flutter.abs()).clamp(-0.3, 0.6),
+        twist.clamp(-MOST_LAG, MOST_LAG),
+    ]
 }
 
 /// The pages of a sketchbook.
@@ -1863,9 +2034,11 @@ mod tests {
         let g = Gait::gliding(0.0);
         let out = boxes(&g.pose(), 0.0);
         let (ahead, up) = grip();
-        // The hands: the two boxes of skin a cell tall and wide, two deep.
+        // The hands: the two boxes of skin a cell tall and wide, two deep (a hair less across
+        // and deep than the upper arm, #214).
         let skin = linear(WANDERER.skin);
-        let hands: Vec<_> = out.iter().filter(|b| b.color == skin && (b.size[0] - CELL).abs() < 1e-4 && (b.size[2] - 2.0 * CELL).abs() < 1e-4 && (b.size[1] - CELL).abs() < 1e-4).collect();
+        let near = |v: f32, cells: f32| (v - cells * CELL).abs() < 2.0 * INSET * CELL + 1e-4;
+        let hands: Vec<_> = out.iter().filter(|b| b.color == skin && near(b.size[0], 1.0) && near(b.size[2], 2.0) && (b.size[1] - CELL).abs() < 1e-4).collect();
         assert_eq!(hands.len(), 2);
         for h in hands {
             assert!((h.pos[0] - ahead).abs() < 0.02 && (h.pos[1] - up).abs() < 0.02, "hand at {:?}, grip {ahead} {up}", h.pos);
@@ -2055,12 +2228,166 @@ mod tests {
     }
 
     #[test]
+    fn the_players_arms_share_no_face_with_anything() {
+        // The player as the wanderer and as rolled looks of every garment, with the pack
+        // and the scarf, standing, walking, running, gliding and reaching for the glider:
+        // no face of an arm in the plane of another's over the same ground (#214).
+        let mut poses: Vec<(String, Pose, Option<f32>)> = vec![
+            ("standing".into(), Gait::new(0.3).pose(), Some(0.0)),
+            ("gliding".into(), Gait::gliding(0.7).pose(), None),
+            ("reaching".into(), Gait::reaching(2.2, 0.6).pose(), Some(0.6)),
+        ];
+        for speed in [1.4, 4.16, 6.9] {
+            for step in 0..8 {
+                poses.push((format!("at {speed} m/s, step {step}"), Gait::striding_at(0.0, speed, step as f32 * 0.25).pose(), Some(0.0)));
+            }
+        }
+        let mut shared_faces = Vec::new();
+        for garment in Garment::ALL {
+            let look = Look { garment, ..WANDERER };
+            let arms = arm_boxes(&look);
+            for (what, pose, furled) in &poses {
+                let mut out = Vec::new();
+                draw(&look, DVec3::ZERO, 0.6, pose, *furled, DVec3::ZERO, &mut out);
+                let all: Vec<_> = out.iter().map(faces).collect();
+                for &i in &arms {
+                    for (j, other) in all.iter().enumerate().filter(|&(j, _)| j != i) {
+                        for (n, a) in &all[i] {
+                            for (o, b) in other {
+                                if n.dot(*o) < 0.9999 || (a[0] - b[0]).dot(*n).abs() > 2e-3 {
+                                    continue;
+                                }
+                                let area = shared(*n, a, b);
+                                if area > 1e-4 {
+                                    shared_faces.push(format!("{garment:?}, {what}: arm box {i} and box {j} share {area:.4}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shared_faces.is_empty(), "{} faces shared, e.g.\n{}", shared_faces.len(), shared_faces.iter().step_by(shared_faces.len() / 40 + 1).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
+    /// Whether `p` is inside box `b`, less `give` all round.
+    fn within(b: &ParticleInstance, p: Vec3, give: f32) -> bool {
+        let f = faces(b);
+        let c = Vec3::from(b.pos);
+        (0..3).all(|k| (p - c).dot(f[2 * k + 1].0) <= b.size[k] * 0.5 - give)
+    }
+
+    /// Points over the faces of box `b`: its corners, the middles of its edges and faces.
+    fn over(b: &ParticleInstance) -> Vec<Vec3> {
+        let f = faces(b);
+        let (c, h) = (Vec3::from(b.pos), Vec3::from(b.size) * 0.5);
+        let ks = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        let mut out = Vec::new();
+        for x in ks {
+            for y in ks {
+                for z in ks {
+                    if [x, y, z].iter().any(|v: &f32| v.abs() == 1.0) {
+                        out.push(c + f[1].0 * h.x * x + f[3].0 * h.y * y + f[5].0 * h.z * z);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_hem_swings_with_the_stride_and_the_wind_and_no_leg_comes_out_of_its_side() {
+        // Dresses and robes on a slight, a middling and a stout build, walking through a
+        // stride, turning and in winds from every side up to a gale: the hem moves, and no
+        // point of a leg that is as high and as deep as a band of the skirt is beside it
+        // instead, which is a leg come out through the cloth.
+        let builds = [Build::standing(1.6, 0.85, 1.0, 0.0), Build::standing(1.75, 1.0, 1.0, 0.0), Build::standing(1.7, 1.4, 1.0, 0.1)];
+        let (top, bottom): (Rgb, Rgb) = ([0x11, 0x77, 0xcc], [0xcc, 0x44, 0x11]);
+        let mut out_through = Vec::new();
+        for garment in [Garment::Dress, Garment::Robe] {
+            for build in builds {
+                let look = Look { garment, top, bottom, build, pack: false, scarf: false, footwear: Footwear::Boots, ..WANDERER };
+                let lower = linear(shade(bottom, 0.96));
+                let skirt = [linear(bottom), lower];
+                let legs = [linear(shins(&look)), linear(look.boots)];
+                let mut hems = Vec::new();
+                for step in 0..8 {
+                    for wind in [Vec2::ZERO, Vec2::new(8.0, 0.0), Vec2::new(-8.0, 0.0), Vec2::new(0.0, 8.0), Vec2::new(0.0, -8.0), Vec2::new(3.0, 2.0)] {
+                        for lag in [-0.3, 0.0, 0.3] {
+                            let mut pose = Gait::striding_at(0.0, 1.3, step as f32 * 0.25).pose();
+                            pose.cloth[2] = lag;
+                            let mut out = Vec::new();
+                            let air = Air { wind, clock: step as f32 * 0.4 };
+                            draw_in(&look, DVec3::ZERO, 0.0, &pose, None, None, true, air, DVec3::ZERO, &mut out);
+                            let bands: Vec<_> = out.iter().filter(|b| skirt.contains(&b.color)).collect();
+                            if wind == Vec2::ZERO && lag == 0.0 {
+                                hems.push(out.iter().filter(|b| b.color == lower).map(|b| b.tilt[1]).last().unwrap());
+                            }
+                            for leg in out.iter().filter(|b| legs.contains(&b.color)) {
+                                for p in over(leg) {
+                                    // Below the hem or before or behind the skirt, it shows as
+                                    // it is meant to; within its height and depth, it must be
+                                    // within it.
+                                    let beside = bands.iter().any(|b| {
+                                        let f = faces(b);
+                                        let l = p - Vec3::from(b.pos);
+                                        l.dot(f[3].0).abs() < b.size[1] * 0.5 - 0.02 && l.dot(f[5].0).abs() < b.size[2] * 0.5 - 0.02
+                                    });
+                                    if beside && !bands.iter().any(|b| within(b, p, -0.02)) {
+                                        out_through.push(format!("{garment:?} girth {} step {step} wind {wind} lag {lag}: a leg at {p}", build.girth));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Walking, the hem swings from side to side.
+                let reach = hems.iter().cloned().fold(f32::MIN, f32::max) - hems.iter().cloned().fold(f32::MAX, f32::min);
+                assert!(reach > 0.2, "{garment:?} girth {}: the hem swings through only {reach} radians", build.girth);
+            }
+        }
+        assert!(out_through.is_empty(), "{} points of legs out through the skirt, e.g.\n{}", out_through.len(), out_through.iter().step_by(out_through.len() / 30 + 1).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
+    #[test]
+    fn a_cloak_streams_downwind_and_a_hem_lags_a_turn() {
+        let look = Look { layer: Layer::Cloak, garment: Garment::Dress, pack: false, ..WANDERER };
+        let lower = linear(shade(shade(look.over, 0.95), 0.97));
+        let foot = |wind: Vec2, pose: &Pose| {
+            let mut out = Vec::new();
+            draw_in(&look, DVec3::ZERO, 0.0, pose, None, None, false, Air { wind, clock: 0.0 }, DVec3::ZERO, &mut out);
+            Vec3::from(out.iter().find(|b| b.color == lower).expect("the cloak's foot").pos)
+        };
+        let still = Pose { cloth: [0.0, 0.0, 0.0], ..Default::default() };
+        let calm = foot(Vec2::new(0.01, 0.0), &still);
+        // Facing along x, a wind toward -z blows across it, toward +x from ahead.
+        for (wind, moved) in [(Vec2::new(0.0, -6.0), Vec3::Z * -1.0), (Vec2::new(0.0, 6.0), Vec3::Z), (Vec2::new(-6.0, 0.0), Vec3::X * -1.0)] {
+            let d = foot(wind, &still) - calm;
+            assert!(d.dot(moved) > 0.05 * CELL, "a wind {wind} moves the cloak's foot {d}");
+        }
+        // A wind from behind never brings it in against the legs.
+        assert!(foot(Vec2::new(6.0, 0.0), &still).x <= calm.x + 1e-4);
+        // The body turned: the hem lags behind, swings past and settles.
+        let mut g = Gait::new(0.0);
+        let mut lags = Vec::new();
+        for k in 0..240 {
+            g.update(Doing::Afoot(0.0), 0.0, Some(if k < 20 { 0.0 } else { 1.2 }), false, None, 0.0, 1.0 / 60.0);
+            lags.push(g.pose().cloth[2]);
+        }
+        let most = lags.iter().cloned().fold(0.0f32, |a, b| if b.abs() > a.abs() { b } else { a });
+        assert!(most < -0.1, "turning left, the hem lags right: {most}");
+        assert!(lags.iter().any(|&l| l > 0.005), "it swings on past");
+        assert!(lags.last().unwrap().abs() < 0.01, "and settles: {:?}", lags.last());
+    }
+
+    #[test]
     fn the_player_is_drawn_as_before() {
-        // As drawn before anyone else could be (21215f0): the people drawn on the same
-        // body must leave the player as they were, box for box.
+        // As drawn before anyone else could be (21215f0), but for the forearms drawn a hair
+        // narrower than the upper arms, as the settlements' people's are (#214): the people
+        // drawn on the same body must leave the player as they were, box for box.
         let (n, sum) = player_sum();
         assert_eq!(n, 162);
-        assert!((sum - -740.8407614302).abs() < 1e-9, "player: {n} boxes, sum {sum:.12e}");
+        assert!((sum - -748.0991800006).abs() < 1e-9, "player: {n} boxes, sum {sum:.12e}");
     }
 
     #[test]

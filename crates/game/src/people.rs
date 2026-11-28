@@ -880,7 +880,12 @@ pub fn stand_gallery(g: &Gallery, region: Region, seed: u32, eye: DVec3, yaw: f3
         let feet = DVec3::new(at.x, ground(at.x.floor() as i32, at.z.floor() as i32), at.z);
         let to = eye - feet;
         let facing = to.z.atan2(to.x) as f32 + g.turn;
-        let pose = if g.stride > 0.0 {
+        // With VOXEL_CLOCK, each as far into their stride as that many seconds of walking
+        // takes them, so that stills at two clocks show the going (#214).
+        let clock = std::env::var("VOXEL_CLOCK").ok().and_then(|v| v.parse::<f32>().ok());
+        let pose = if let (true, Some(t)) = (g.stride > 0.0, clock) {
+            character::Gait::striding_at(facing, g.stride, t * g.stride / 0.7 + k as f32 * 0.37).pose()
+        } else if g.stride > 0.0 {
             character::Gait::striding(facing, g.stride).pose()
         } else {
             // At ease, each looking a little their own way.
