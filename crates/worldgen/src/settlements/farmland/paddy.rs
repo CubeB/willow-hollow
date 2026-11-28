@@ -122,9 +122,15 @@ pub(super) fn shape(c: &Continent, seed: u32, lx: i32, lz: i32, col: &Column) ->
     }
     let (k, kk, edge) = basin(&found);
     let level = level(c, seed, &found, k, kk);
+    // Where the fields come in between the houses the paddies run up to the yards' edge
+    // (#213), which wanders, so a bund is raised along it too.
+    let houses = c.land.owner(lx, lz).map_or(f32::MAX, |o| {
+        let farm = &c.land.farms[o];
+        farm.at.distance(found.p) - farm.edge(found.p)
+    });
     // A field can run out past where paddies end, the land working less and less, and
     // then the last of it before there is a bund, so its water is held there too.
-    Some(if edge < BUND || found.edge < DYKE || keep < RING || managed < OUTER + 0.05 {
+    Some(if edge < BUND || found.edge < DYKE || houses < DYKE + 1.0 || keep < RING || managed < OUTER + 0.05 {
         Shape { ground: level as f32 + 0.5, water: None }
     } else {
         Shape { ground: (level - 1) as f32 + 0.5, water: Some(level + 1) }

@@ -592,13 +592,16 @@ fn out_in_land(
     let turn0 = unit(hash2(s.seed ^ 0xf1e1, k as i32, 0)) * std::f32::consts::TAU;
     let want = fields_worked(s.kind);
     'rings: for ring in 0..8 {
-        let r = s.radius + worldgen::scale::m(10.0) + ring as f32 * worldgen::scale::m(9.0);
         let n = 16 + ring * 2;
         for i in 0..n {
             if fields.len() >= want {
                 break 'rings;
             }
-            let p = centre + Vec2::from_angle(turn0 + i as f32 * std::f32::consts::TAU / n as f32) * r;
+            // Out from where the houses end that way round: the fields come in between
+            // the outlying ones (#213), well inside the settlement's radius.
+            let dir = Vec2::from_angle(turn0 + i as f32 * std::f32::consts::TAU / n as f32);
+            let edge = c.land.farms.get(k).map_or(s.radius, |f| f.edge(centre + dir));
+            let p = centre + dir * (edge + worldgen::scale::m(10.0) + ring as f32 * worldgen::scale::m(9.0));
             let field_at = |q: Vec2| farmland::plot(c, seed, q.x.floor() as i32, q.y.floor() as i32);
             let Some(plot) = field_at(p) else { continue };
             let crop = rotation::crop(&plot, seed, lives.when);
@@ -1232,7 +1235,9 @@ impl Town {
             let free = |r: &&Resident| !taken.contains(&r.n) && r.stall.is_none();
             let shown: Vec<Trade> = taken.iter().map(|&n| self.residents[n].person.trade).collect();
             let crafter = || {
-                let mut c: Vec<&Resident> = self.residents.iter().filter(|r| r.role == Role::Worker && sells(r.person.trade)).filter(free).filter(|r| !self.stays_out(r)).collect();
+                // Not the herder of a fold, who is out with the flock every day, a stall
+                // set out daily or not (#213).
+                let mut c: Vec<&Resident> = self.residents.iter().filter(|r| r.role == Role::Worker && sells(r.person.trade)).filter(free).filter(|r| !self.stays_out(r) && self.drives(r.n).is_none()).collect();
                 c.sort_by_key(|r| (shown.contains(&r.person.trade), hash2(self.seed ^ 0x6ee9, s as i32, r.n as i32)));
                 c.first().map(|r| r.n)
             };

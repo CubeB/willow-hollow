@@ -40,8 +40,10 @@ const TILES: i32 = MACRO_SIZE / (CELL * TILE);
 /// No settlement owns the cell.
 const NOBODY: u8 = u8::MAX;
 
-/// At or above this a spot is cropped: orchards and arable fields.
-pub const CROPS: f32 = 0.70;
+/// At or above this a spot is cropped: orchards and arable fields. Over half the land
+/// worked lies in this ring, so that even a hamlet's few fields are some of them under the
+/// plough, and read as farmed rather than all grass (#213).
+pub const CROPS: f32 = 0.56;
 /// At or above this, pasture and hay meadow.
 pub const PASTURE: f32 = 0.45;
 /// At or above this, rough grazing and managed woods.
@@ -96,6 +98,12 @@ pub struct Farm {
     pub at: Vec2,
     /// Its own radius, inside which the village layout has the ground.
     pub radius: f32,
+    /// How far out from its middle its houses, their yards and whatever else of it is
+    /// built reach, toward each of [`RAYS`] ways round (the first along +x, turning toward
+    /// +z), with a garden's width beyond: its fields come in as far as that, between the
+    /// outlying houses, rather than stopping at its radius all round (#213). Empty for a
+    /// place with no layout of its own (a ruin's), which is its radius all round.
+    pub inner: Vec<f32>,
     /// How far beyond its radius its land reaches over easy ground, in voxels.
     pub reach: f32,
     pub kind: Kind,
@@ -121,12 +129,14 @@ impl Farm {
     fn of(c: &Continent, seed: u32, s: &Settlement) -> Farm {
         let at = s.at();
         let ground = sample(c, at);
-        let reach = reach_of(s);
+        let inner = inner_of(c, at, s.radius);
+        let reach = reach_of(s, inner.iter().sum::<f32>() / inner.len() as f32);
         let (wx, wz) = (c.desc.mx * MACRO_SIZE + s.x, c.desc.mz * MACRO_SIZE + s.z);
         let pal = Palette::at(seed, ground.biome, wx, s.y - 1, wz);
         Farm {
             at,
             radius: s.radius,
+            inner,
             reach,
             kind: s.kind,
             age: s.age,
@@ -143,10 +153,73 @@ impl Farm {
         }
     }
 
-    /// Whether continent-local `p` is inside its radius, where the layout has the ground.
+    /// Whether continent-local `p` is among its houses and yards (inside [`Self::edge`]),
+    /// where the layout has the ground.
     pub fn holds(&self, p: Vec2) -> bool {
-        self.at.distance_squared(p) < self.radius * self.radius
+        self.at.distance(p) < self.edge(p)
     }
+
+    /// How far out from its middle its houses and yards reach toward continent-local `p`
+    /// (see [`Self::inner`]): where its fields may begin.
+    pub fn edge(&self, p: Vec2) -> f32 {
+        if self.inner.is_empty() {
+            return self.radius;
+        }
+        let d = p - self.at;
+        let a = d.y.atan2(d.x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * RAYS as f32;
+        let k = (a.floor() as usize).min(RAYS - 1);
+        let t = a - k as f32;
+        self.inner[k] + (self.inner[(k + 1) % RAYS] - self.inner[k]) * t
+    }
+}
+
+/// How many ways round a settlement how far its houses reach is kept (see [`Farm::inner`]).
+pub const RAYS: usize = 64;
+/// How far beyond the last of a place's buildings and yards its gardens and the trodden
+/// ground about them run before a field may begin.
+const GARDEN: f32 = m(5.0);
+
+/// How far out from `at` what is built of the place of radius `radius` there reaches,
+/// toward each of [`RAYS`] ways round, with a garden's width beyond (see [`Farm::inner`]).
+/// Its middle, the green and the lanes about it, is always its own.
+fn inner_of(c: &Continent, at: Vec2, radius: f32) -> Vec<f32> {
+    use std::f32::consts::{PI, TAU};
+    let floor = (radius * 0.4).max(m(12.0)).min(radius);
+    let mut inner = vec![floor; RAYS];
+    let ray = TAU / RAYS as f32;
+    for st in c.trails.stamps() {
+        let mid = vec2((st.lo.x + st.hi.x + 1) as f32 * 0.5, (st.lo.z + st.hi.z + 1) as f32 * 0.5) - at;
+        if mid.length() >= radius {
+            continue;
+        }
+        // Which ways round its corners lie, and how far out the farthest is.
+        let theta = mid.y.atan2(mid.x);
+        let (mut lo, mut hi, mut far) = (0.0f32, 0.0f32, 0.0f32);
+        for (x, z) in [(st.lo.x, st.lo.z), (st.hi.x + 1, st.lo.z), (st.lo.x, st.hi.z + 1), (st.hi.x + 1, st.hi.z + 1)] {
+            let d = vec2(x as f32, z as f32) - at;
+            far = far.max(d.length());
+            let turn = (d.y.atan2(d.x) - theta + PI).rem_euclid(TAU) - PI;
+            (lo, hi) = (lo.min(turn), hi.max(turn));
+        }
+        let out = (far + GARDEN).min(radius);
+        if out <= floor {
+            continue;
+        }
+        // Every ray the stamp lies across, and the one either side.
+        let (first, last) = (((theta + lo) / ray).floor() as i32 - 1, ((theta + hi) / ray).ceil() as i32 + 1);
+        for k in first..=last {
+            let i = k.rem_euclid(RAYS as i32) as usize;
+            inner[i] = inner[i].max(out);
+        }
+    }
+    // No ray much shorter than both of its neighbours: the fields come in between the
+    // houses, not in a spike between two of them.
+    let was = inner.clone();
+    for k in 0..RAYS {
+        let (a, b) = (was[(k + RAYS - 1) % RAYS], was[(k + 1) % RAYS]);
+        inner[k] = inner[k].max(a.min(b) - m(4.0));
+    }
+    inner
 }
 
 /// About how many people live in a household.
@@ -175,15 +248,16 @@ pub fn farming_households(s: &Settlement) -> f32 {
 /// How far beyond its radius `s`'s land reaches over easy ground, in voxels: sized so that
 /// the ring it works (out to [`PASTURE`], 0.55 of the reach) holds [`WORKED`] for each of
 /// its farming households. An old place has cleared a little more, a young one less, and
-/// a thriving one works more.
-fn reach_of(s: &Settlement) -> f32 {
+/// a thriving one works more. `inner` is how far out its houses reach, on the whole (see
+/// [`Farm::inner`]), where its land begins.
+fn reach_of(s: &Settlement, inner: f32) -> f32 {
     let age = match s.age {
         Age::Young => 0.8,
         Age::Established => 1.0,
         Age::Ancient => 1.15,
     };
     let area = farming_households(s) * WORKED * age * (0.85 + 0.3 * s.prosperity);
-    let worked = (s.radius * s.radius + area / std::f32::consts::PI).sqrt() - s.radius;
+    let worked = (inner * inner + area / std::f32::consts::PI).sqrt() - inner;
     // A hamlet's land is still a few fields deep, never a fringe one field across, with
     // room in it for a barn out among the fields; so a hamlet's household works more
     // than its share.
@@ -433,6 +507,7 @@ pub fn build(c: &Continent, seed: u32) -> Land {
         // working; water is not crossed at all.
         let mut toll = vec![f32::INFINITY; n * n];
         let mut suit = vec![0.0f32; n * n];
+        let drains = super::ditch::drains(farm);
         for wj in 0..n {
             for wi in 0..n {
                 let (i, j) = (ci - half + wi as i32, cj - half + wj as i32);
@@ -447,17 +522,49 @@ pub fn build(c: &Continent, seed: u32) -> Land {
                 let wet = g.river >= MIN_RIVER_Q * 2.0;
                 let k = wj * n + wi;
                 suit[k] = suits(&g, wet);
-                // Climbing is slow work, and a big river is in the way.
-                let mut t = 1.0 + 10.0 * g.slope * g.slope;
+                // A place that ditches its wet ground works the marsh as well as any.
+                if drains && matches!(g.biome, Biome::Marsh | Biome::Bog | Biome::Mangrove) {
+                    suit[k] = suit[k].max(0.85);
+                }
+                // Among its own houses the way is the place's lanes, whatever the ground,
+                // so the land worked is measured from their edge.
+                if farm.holds(p) {
+                    toll[k] = 1.0;
+                    continue;
+                }
+                // Climbing is slow work, and a big river is in the way. Poor ground is
+                // gone round or across to better beyond, so it bends the land worked about
+                // it rather than leaving holes and islands in it (#213).
+                let mut t = (1.0 + 10.0 * g.slope * g.slope) * (1.0 + 1.2 * (1.0 - suit[k]));
                 if g.river >= MIN_RIVER_Q * 60.0 {
                     t *= 2.5;
                 }
+                // A road makes the way out a little easier, but the land is not worked
+                // out along it in fingers far from the rest.
                 if trail.contains(&(i, j)) {
-                    t *= 0.55;
+                    t *= 0.8;
                 }
                 toll[k] = t;
             }
         }
+        // How well the ground suits working, evened out over the cells about each, so
+        // that one poor cell does not leave a hole in a field.
+        let even: Vec<f32> = (0..n * n)
+            .map(|k| {
+                let (wi, wj) = ((k % n) as i32, (k / n) as i32);
+                let (mut sum, mut count) = (0.0, 0.0);
+                for dj in -1..=1 {
+                    for di in -1..=1 {
+                        let (a, b) = (wi + di, wj + dj);
+                        if a >= 0 && b >= 0 && a < n as i32 && b < n as i32 && toll[b as usize * n + a as usize].is_finite() {
+                            sum += suit[b as usize * n + a as usize];
+                            count += 1.0;
+                        }
+                    }
+                }
+                if count > 0.0 { sum / count } else { 0.0 }
+            })
+            .collect();
         // The way from the middle to every cell, over the ground.
         let mut cost = vec![f32::INFINITY; n * n];
         let start = half as usize * n + half as usize;
@@ -497,18 +604,24 @@ pub fn build(c: &Continent, seed: u32) -> Land {
                 if farm.at.distance(p) > far - CELL as f32 {
                     continue;
                 }
-                let inside = farm.at.distance(p) < farm.radius;
+                let inside = farm.holds(p);
                 let managed = if inside {
                     1.0
                 } else {
                     // The rings fray: a slow noise moves each a little in or out.
-                    let fray = fbm2(seed ^ 0x1a2d, (ox + p.x as f64) / m64(90.0), (oz + p.y as f64) / m64(90.0), 2, 2.0, 0.5) * 0.09;
+                    let fray = fbm2(seed ^ 0x1a2d, (ox + p.x as f64) / m64(90.0), (oz + p.y as f64) / m64(90.0), 2, 2.0, 0.5) * 0.06;
                     // And a slower one pushes whole lobes of the land out and pulls others
                     // in, so even on open level ground the worked land is never a ring.
-                    let lobe = fbm2(seed ^ 0x1a2e, (ox + p.x as f64) / m64(260.0), (oz + p.y as f64) / m64(260.0), 2, 2.0, 0.5) * 0.22;
-                    let near = 1.0 - (d - farm.radius).max(0.0) / (farm.reach * (1.0 + lobe)) + fray;
+                    let lobe = fbm2(seed ^ 0x1a2e, (ox + p.x as f64) / m64(260.0), (oz + p.y as f64) / m64(260.0), 2, 2.0, 0.5) * 0.16;
+                    // How far out it is, measured from the houses' edge that way round.
+                    let out = (d - farm.edge(p)).max(0.0) / (farm.reach * (1.0 + lobe));
+                    // Past the pasture the land is soon wild again: a field or so of rough
+                    // grazing and coppice at its edge, not a wide ring of them with fields
+                    // dotted out across it, far from the houses (#213).
+                    let worked = 1.0 - PASTURE;
+                    let near = if out < worked { 1.0 - out } else { PASTURE - (out - worked) * 1.5 } + fray;
                     // Poor ground is worked less hard than its distance alone would have it.
-                    (near * (0.25 + 0.75 * suit[k])).clamp(0.0, 0.99)
+                    (near * (0.6 + 0.4 * even[k])).clamp(0.0, 0.99)
                 };
                 let v = (managed * 255.0).round() as u8;
                 if v == 0 {

@@ -152,7 +152,7 @@ const CLIMB: f32 = 3.0;
 
 /// The ground's height at continent-local `p`, smoothly from the continent's grid, in
 /// voxels: the lie of the land a field follows, without the voxels' small relief.
-fn height(c: &Continent, p: Vec2) -> f32 {
+pub(super) fn height(c: &Continent, p: Vec2) -> f32 {
     let cs = c.cell_size();
     let max = (c.size - 1) as f32;
     let (fx, fz) = ((p.x / cs - 0.5).clamp(0.0, max), (p.y / cs - 0.5).clamp(0.0, max));
@@ -194,14 +194,17 @@ fn merge_chance(farm: &Farm, managed: f32) -> f32 {
         Age::Established => 0.3,
         Age::Ancient => 0.12,
     };
+    // The arable lies in whole blocks, each cut into strips or sown as one, and the
+    // grazing at the edge of the land, a narrower ring than it was, in big fields still,
+    // room for a flock (#213).
     let out: f32 = if managed < ROUGH {
         1.0
     } else if managed < PASTURE {
+        0.7
+    } else if managed < CROPS + 0.06 {
         0.45
-    } else if managed < CROPS {
-        0.2
     } else {
-        0.0
+        0.2
     };
     (age + out).min(1.0)
 }
@@ -299,9 +302,9 @@ pub(super) fn crop_for(c: &Continent, farm: &Farm, at: Vec2, managed: f32, a: f3
 /// How likely an arable field of `farm` is to be cut into strips along the contour.
 fn strip_chance(farm: &Farm) -> f32 {
     match farm.age {
-        Age::Young => 0.05,
-        Age::Established => 0.3,
-        Age::Ancient => 0.7,
+        Age::Young => 0.15,
+        Age::Established => 0.5,
+        Age::Ancient => 0.75,
     }
 }
 
@@ -351,54 +354,43 @@ pub fn bend(seed: u32, wx: f64, wz: f64) -> Vec2 {
         + vec2(perlin2(seed ^ 0xf1e4, wx / m64(13.0), wz / m64(13.0)), perlin2(seed ^ 0xf1e5, wx / m64(13.0), wz / m64(13.0))) * m(2.2)
 }
 
-/// How far out from a settlement's edge the margin of grass about it runs at
-/// continent-local `p` of `c`, before the first ploughed field, in voxels: a slow noise
-/// carries it in and out round the place, so its edge is never a ring, and a young place's
-/// clearing is raggeder and wider than an old one's. `seed` is the world's.
-pub fn margin(c: &Continent, seed: u32, farm: &Farm, p: Vec2) -> f32 {
-    let (wx, wz) = ((c.desc.mx * MACRO_SIZE) as f64 + p.x as f64, (c.desc.mz * MACRO_SIZE) as f64 + p.y as f64);
-    let n = (0.5 + 0.6 * fbm2(seed ^ 0x3a7e, wx / m64(48.0), wz / m64(48.0), 2, 2.0, 0.5)).clamp(0.0, 1.0);
+/// How deep the close is that is hedged off the end of a ploughed field or an orchard
+/// next the houses of `farm` (see [`in_close`]), in voxels, for a roll of the dice `a`: a
+/// young place's clearing is raggeder, an old one's ploughed nearer in.
+fn close_depth(farm: &Farm, a: f32) -> f32 {
     let age = match farm.age {
-        Age::Young => 1.3,
+        Age::Young => 1.25,
         Age::Established => 1.0,
         Age::Ancient => 0.8,
     };
-    // Never more than most of the ring the place ploughs, so a small place sized to its
-    // few households still has a field or two in crop.
-    ((m(2.0) + m(20.0) * n) * age).min(farm.reach * (1.0 - super::influence::CROPS) * 0.8)
+    (m(3.0) + m(8.0) * a) * age
 }
 
-/// How far a field's ground can reach toward the houses from the seeded point it is cut
-/// about, beyond what [`margin`] leaves: a field is never ploughed unless all of it lies
-/// out past the margin, so the grass ends at its hedge and not at a ring.
-const REACH_IN: f32 = m(16.0);
+/// However a close is cut, ground this near the houses is never ploughed.
+const BACK: f32 = m(3.0);
 
-/// Whether the field kept at lattice cell `(i, j)` lies (any part of it) within the
-/// margin of grass next the houses of `farm`: measured from the seeded points of every
-/// cell run together into it, so that each column of the field finds the same.
-fn within_margin(c: &Continent, seed: u32, key: u32, farm: &Farm, i: i32, j: i32) -> bool {
-    let near = |s: Vec2| farm.at.distance(s) - farm.radius - margin(c, seed, farm, s) < REACH_IN;
-    let s = site(key, i, j);
-    if farm.at.distance(s) - farm.radius > LATTICE * 3.0 + m(24.0) * 1.3 {
-        return false;
-    }
-    if near(s) {
+/// Whether the column at continent-local `p`, which lies at `q` in the plane the fields
+/// are cut in, of a field ploughed or planted whose middle is `s`, is in the close at its
+/// end next the houses of `farm`: short of a line straight across the field, `depth` out
+/// from the houses on the field's own way round, or right by the houses.
+///
+/// Next the houses lie the closes, small hedged fields of hay and grazing, and beyond
+/// them the plough (#213). Each close is cut across its own field, so the plough begins
+/// at a hedge, nearer in one field than the next, and never at a ring about the houses;
+/// and it begins a close's depth out, not past a wide margin of grass as it did, which
+/// left a small place's few fields all grass and every place's plough far out.
+fn in_close(farm: &Farm, s: Vec2, p: Vec2, q: Vec2, depth: f32) -> bool {
+    if farm.at.distance(p) - farm.edge(p) < BACK {
         return true;
     }
-    // A field is run together only from the cells of its own pair of rows and columns
-    // (see [`merged`]), the kept one first.
-    (0..=1).any(|dj| (0..=1).any(|di| (di, dj) != (0, 0) && merged(&c.land, key, i + di, j + dj) == (i, j) && near(site(key, i + di, j + dj))))
+    let u = (s - farm.at).normalize_or(Vec2::X);
+    (q - farm.at).dot(u) < farm.edge(s) + depth
 }
 
-/// What the margin of grass next the houses is, field by field: hay meadow for the
-/// longer grass, the common pasture, and rough ground going to scrub. `a` is a roll of
-/// the dice for the field.
-fn margin_crop(a: f32) -> Crop {
-    match a {
-        a if a < 0.3 => Crop::Hay,
-        a if a < 0.75 => Crop::Pasture,
-        _ => Crop::Rough,
-    }
+/// What a close next the houses is: hay meadow for the longer grass, or the common
+/// pasture. `a` is a roll of the dice for the field.
+fn close_crop(a: f32) -> Crop {
+    if a < 0.4 { Crop::Hay } else { Crop::Pasture }
 }
 
 /// Whether the column at continent-local `(lx, lz)` of field `plot` grows only the plain
@@ -411,7 +403,8 @@ pub fn fades(land: &Land, plot: &Plot, lx: i32, lz: i32, roll: f32) -> bool {
         return false;
     }
     let Some(farm) = land.farms.get(plot.owner) else { return false };
-    let from = farm.at.distance(vec2(lx as f32 + 0.5, lz as f32 + 0.5)) - farm.radius;
+    let p = vec2(lx as f32 + 0.5, lz as f32 + 0.5);
+    let from = farm.at.distance(p) - farm.edge(p);
     if from > FADE {
         return false;
     }
@@ -463,17 +456,21 @@ pub fn locate(c: &Continent, seed: u32, lx: i32, lz: i32) -> Option<Found> {
     let s = site(key, i, j);
     let at_site = land.managed_at(s);
     // The field takes its use, its owner and its ring from its middle; one whose middle
-    // lies inside a yard or out in the wild is the column's own.
-    let (managed, farm_index) = match land.owner(s.x as i32, s.y as i32) {
-        Some(o) if at_site >= EDGE && !land.farms[o].holds(s) => (at_site, o),
-        _ => (managed, owner),
+    // lies among another place's houses or out in the wild is the column's own.
+    let (managed, farm_index, own) = match land.owner(s.x as i32, s.y as i32) {
+        Some(o) if at_site >= EDGE && !land.farms[o].holds(s) => (at_site, o, true),
+        // One whose middle lies among the houses, where the fields come in between them
+        // (#213), is the nearest of the land, and one field still, of one crop: its end
+        // by the houses is a close (see [`in_close`]).
+        Some(o) if o == owner && at_site >= EDGE => (at_site.min(0.99), o, true),
+        _ => (managed, owner, false),
     };
     let farm = &land.farms[farm_index];
     let mut crop = crop_for(c, farm, s, managed, roll(key, i, j, 3));
-    // Next the houses the plough and the orchards give way to grass first (see
-    // [`margin`]).
-    if (crop.tilled() || crop.trees()) && within_margin(c, seed, key, farm, i, j) {
-        crop = margin_crop(roll(key, i, j, 9));
+    // A field whose use is each column's own can change it part way across, at no bank;
+    // so it is never levelled into paddies, whose water would run out there.
+    if !own && crop == Crop::Paddy {
+        crop = Crop::Hay;
     }
     let (down, slope) = fall(c, s);
     let along = if slope > 0.03 {
@@ -495,6 +492,12 @@ pub fn locate(c: &Continent, seed: u32, lx: i32, lz: i32) -> Option<Found> {
             r if r < 0.45 && crop == Crop::Wheat => Crop::Barley,
             _ => crop,
         };
+    }
+    // Next the houses the plough and the orchards give way to a close of grass, hedged
+    // off the field's end (see [`in_close`]).
+    if (crop.tilled() || crop.trees()) && in_close(farm, s, p, q, close_depth(farm, roll(key, i, j, 9))) {
+        id = hash3(field, 0, 0, 0xc105);
+        crop = close_crop(roll(key, i, j, 10));
     }
     let terrace = super::terrace::of(farm, crop, managed, slope);
     let edge = (second.sqrt() - best.0.sqrt()) * 0.5;
@@ -677,8 +680,9 @@ mod tests {
             let mut first = Vec::new();
             for a in 0..96 {
                 let dir = Vec2::from_angle(a as f32 / 96.0 * std::f32::consts::TAU);
+                let edge = f.edge(f.at + dir);
                 for s in 0..(f.reach * 0.65) as i32 {
-                    let p = f.at + dir * (f.radius + s as f32 * 2.0);
+                    let p = f.at + dir * (edge + s as f32 * 2.0);
                     if plot(&c, w.seed(), p.x as i32, p.y as i32).is_some_and(|q| q.crop.tilled()) {
                         first.push(s as f32 * 2.0);
                         break;
@@ -687,7 +691,8 @@ mod tests {
             }
             // Nothing ploughed right up against the houses.
             for a in 0..720 {
-                let p = f.at + Vec2::from_angle(a as f32 / 720.0 * std::f32::consts::TAU) * (f.radius + 1.0);
+                let dir = Vec2::from_angle(a as f32 / 720.0 * std::f32::consts::TAU);
+                let p = f.at + dir * (f.edge(f.at + dir) + 1.0);
                 edge += 1;
                 touching += plot(&c, w.seed(), p.x as i32, p.y as i32).is_some_and(|q| q.crop.tilled()) as u32;
             }

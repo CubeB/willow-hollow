@@ -463,7 +463,10 @@ pub fn kept_about(c: &Continent, seed: u32, k: usize) -> Vec<Kept> {
         Place::LargeVillage | Place::Town => 3,
         Place::GreatTown => 4,
     };
-    let half = Vec2::splat(m(9.0));
+    // A flock's square of grazing, a little smaller than it was: the grazing is a narrower
+    // ring of the land now it lies close about the houses, in fields not run together so
+    // far (#213).
+    let half = Vec2::splat(m(7.0));
     let field = |p: Vec2| crate::settlements::farmland::plot(c, seed, p.x.floor() as i32, p.y.floor() as i32);
     let mut taken: Vec<Vec2> = Vec::new();
     // The cattle of a byre out in the fields graze beside it: behind it, to one side or
@@ -491,13 +494,18 @@ pub fn kept_about(c: &Continent, seed: u32, k: usize) -> Vec<Kept> {
     // The rings looked along keep within the land the place works, which is sized to its
     // farming households and can be only a few fields deep (#64).
     let reach = c.land.farms.get(k).map_or(f32::MAX, |f| f.reach);
-    'look: for ring in 0..4 {
-        let r = s.radius + m(25.0).min(reach * 0.25) + ring as f32 * m(30.0).min(reach * 0.22);
-        for d in 0..12 {
+    'look: for ring in 0..6 {
+        for d in 0..16 {
             if taken.len() >= want {
                 break 'look;
             }
-            let at = middle + Vec2::from_angle(turn0 + d as f32 * std::f32::consts::TAU / 12.0) * r;
+            // Out from where the houses end that way round, which the fields come in to
+            // between the outlying ones (#213), rather than from the place's radius; and
+            // the land worked is a narrower ring than it was, so looked over more closely.
+            let dir = Vec2::from_angle(turn0 + d as f32 * std::f32::consts::TAU / 16.0);
+            let edge = c.land.farms.get(k).map_or(s.radius, |f| f.edge(middle + dir));
+            let r = edge + m(15.0).min(reach * 0.2) + ring as f32 * m(20.0).min(reach * 0.16);
+            let at = middle + dir * r;
             let Some(f) = field(at) else { continue };
             if !matches!(f.crop, Crop::Pasture | Crop::Rough) || taken.iter().any(|t| t.distance(at) < m(40.0)) {
                 continue;

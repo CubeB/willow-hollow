@@ -25,7 +25,7 @@ use voxel::{
 
 use super::{
     fields::{Found, Plot, crop_for, roll},
-    influence::{Farm, PASTURE, ROUGH, sample},
+    influence::{EDGE, Farm, sample},
     paddy,
     water::Shape,
 };
@@ -109,8 +109,8 @@ fn drained(c: &Continent, owner: usize, a: i32, b: i32) -> bool {
     wet(c, owner, a, b) && (wet(c, owner, a - 1, b) || wet(c, owner, a + 1, b))
 }
 
-/// Whether plot `(a, b)` of the grid of the settlement `owner` would be drained: well
-/// inside the land it works and off the houses, flat, and marsh or in a wetland. Dry
+/// Whether plot `(a, b)` of the grid of the settlement `owner` would be drained: in the
+/// land it works and none other's, and off the houses, flat, and marsh or in a wetland. Dry
 /// ground is never ditched, nor the floor of an ordinary valley, where water cut into
 /// straight strips only looks out of place: its fields are hedged as any others.
 fn wet(c: &Continent, owner: usize, a: i32, b: i32) -> bool {
@@ -122,12 +122,21 @@ fn wet(c: &Continent, owner: usize, a: i32, b: i32) -> bool {
         if q.x < 0.0 || q.y < 0.0 || q.x >= span || q.y >= span {
             return false;
         }
-        if land.owner(q.x as i32, q.y as i32) != Some(owner) || land.managed_at(q) < ROUGH || farm.at.distance(q) < farm.radius + m(8.0) {
+        // Its corners may lie out past the last of the land worked, in the fen the drains
+        // are cut on into, so long as no other place works it (#213): the fields come in
+        // close about the houses now, and a drain runs on two fields' length.
+        if land.owner(q.x as i32, q.y as i32).is_some_and(|o| o != owner) || farm.at.distance(q) < farm.edge(q) + HOUSES {
+            return false;
+        }
+        // And dry, out there where it can break down to a stream or a pool, and above the
+        // sea, which a drain must run out to.
+        if sample(c, q).water || super::fields::height(c, q) * crate::scale::OLD_VOXEL < 2.0 {
             return false;
         }
     }
     let mid = point(farm, a as f32 + 0.5, b as f32 + 0.5);
-    if land.managed_at(mid) < PASTURE {
+    // Its middle in the land worked, if only at its edge.
+    if land.managed_at(mid) < EDGE {
         return false;
     }
     let g = sample(c, mid);
@@ -217,12 +226,17 @@ pub(super) fn cut(c: &Continent, seed: u32, lx: i32, lz: i32, owner: usize, col:
     let farm = &c.land.farms[owner];
     let p = vec2(lx as f32 + 0.5, lz as f32 + 0.5);
     let dist = nearest(c, owner, p)?;
-    let keep = (col.clear - WAY).min(col.river - RIVER).min(farm.at.distance(p) - farm.radius - HOUSES);
+    let keep = (col.clear - WAY).min(col.river - RIVER).min(farm.at.distance(p) - farm.edge(p) - HOUSES);
     if keep < 0.0 {
         return None;
     }
     // The top voxel of the water: a voxel under the lie of the land.
     let level = crate::surface::natural_at(c, seed, p, false).floor() as i32 - 1;
+    // A drain runs out to the sea, so its water never stands lower than the sea's, where
+    // the fen's fields come down to the shore (#213).
+    if level + 1 < 0 {
+        return None;
+    }
     if dist < HALF && keep >= END {
         return Some(Shape { ground: (level - DEPTH) as f32 + 0.5, water: Some(level + 1) });
     }

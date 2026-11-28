@@ -21,7 +21,9 @@ usage: mapgen [options]
   --px N             output image size in pixels (default 1024)
   --poi              list points of interest with world voxel coordinates
   --atlas MX,MZ,N    instead, render NxN macro-cells from MX,MZ stitched together
-  --cell-px N        pixels per macro-cell in an atlas (default 200)";
+  --cell-px N        pixels per macro-cell in an atlas (default 200)
+  --farms K,K,..     also draw the fields about these settlements (by index; -1 for
+                     the first hamlet, village and town), a pixel to a voxel";
 
 struct Options {
     seed: u32,
@@ -33,6 +35,7 @@ struct Options {
     poi: bool,
     atlas: Option<(i32, i32, i32)>,
     cell_px: u32,
+    farms: Vec<i32>,
 }
 
 fn parse_args() -> Result<Options> {
@@ -46,6 +49,7 @@ fn parse_args() -> Result<Options> {
         poi: false,
         atlas: None,
         cell_px: 200,
+        farms: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -83,6 +87,7 @@ fn parse_args() -> Result<Options> {
                 o.atlas = Some((v[0] as i32, v[1] as i32, v[2] as i32));
             }
             "--cell-px" => o.cell_px = value()?.parse()?,
+            "--farms" => o.farms = nums(value()?)?.into_iter().map(|v| v as i32).collect(),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -914,5 +919,152 @@ fn main() -> Result<()> {
         render_relief(&c, view, o.px, Layer::Biome).save(&path)?;
         println!("  wrote {}", path.display());
     }
+    if !o.farms.is_empty() {
+        use worldgen::settlements::Kind;
+        let list = &c.trails.settlements;
+        let mut chosen: Vec<usize> = o.farms.iter().filter(|&&k| k >= 0).map(|&k| k as usize).filter(|&k| k < list.len()).collect();
+        use worldgen::settlements::farmland::{ditch, paddy};
+        for (k, (s, f)) in list.iter().zip(&c.land.farms).enumerate() {
+            println!("  settlement {k} at {},{}: {:?} {:?} {:?}, {} people{}{}", s.x, s.z, s.kind, s.age, s.region, s.people, if paddy::grows(f) { ", grows rice" } else { "" }, if ditch::drains(f) { ", drains its wet ground" } else { "" });
+        }
+        if o.farms.contains(&-1) {
+            // The first of each size, so the same three are drawn before and after a change.
+            for kind in [Kind::Hamlet, Kind::Village, Kind::Town] {
+                chosen.extend(list.iter().position(|s| s.kind == kind));
+            }
+        }
+        for k in chosen {
+            let path = o.out.join(format!("s{}_{}_{}_farm{k}.png", o.seed, o.cell.0, o.cell.1));
+            render_farm(&c, o.seed, k).save(&path)?;
+            println!("  wrote {}", path.display());
+        }
+    }
     Ok(())
+}
+
+/// The fields about settlement `k`, a pixel to a voxel, each coloured by its crop with its
+/// boundaries dark, the houses' ground grey, the ways brown and the water blue; and how
+/// the land lies, printed: how far out the fields go, how much is ploughed, and in how
+/// many pieces it lies.
+fn render_farm(c: &Continent, seed: u32, k: usize) -> RgbImage {
+    use worldgen::settlements::farmland::{Crop, plot};
+    use worldgen::surface::{Cover, Sampler};
+    let s = &c.trails.settlements[k];
+    let farm = &c.land.farms[k];
+    let half = (farm.radius + farm.reach * 1.3) as i32 + 16;
+    let (x0, z0) = (s.x - half, s.z - half);
+    let n = 2 * half;
+    let sampler = Sampler::new(c, seed, x0, z0, n);
+    let crop_color = |crop: Crop| -> [u8; 3] {
+        match crop {
+            Crop::Wheat => [222, 196, 92],
+            Crop::Barley => [232, 218, 150],
+            Crop::Rye => [184, 172, 112],
+            Crop::Roots => [64, 112, 52],
+            Crop::Flax => [160, 150, 210],
+            Crop::Vines => [128, 84, 116],
+            Crop::Olives => [128, 136, 84],
+            Crop::Orchard => [96, 156, 72],
+            Crop::Ploughed => [124, 88, 58],
+            Crop::Fallow => [196, 176, 128],
+            Crop::Hay => [160, 206, 96],
+            Crop::Pasture => [116, 176, 84],
+            Crop::Rough => [140, 146, 96],
+            Crop::Coppice => [62, 98, 52],
+            Crop::Paddy => [96, 168, 164],
+        }
+    };
+    let mut img = RgbImage::new(n as u32, n as u32);
+    let plots: Vec<Option<worldgen::settlements::farmland::Plot>> =
+        (0..n * n).map(|i| plot(c, seed, x0 + i % n, z0 + i / n)).collect();
+    let (mut tilled, mut worked, mut far, mut cells, mut wet) = (0usize, 0usize, 0.0f32, 0usize, 0usize);
+    for z in 0..n {
+        for x in 0..n {
+            let (lx, lz) = (x0 + x, z0 + z);
+            let col = sampler.column(lx, lz);
+            let here = plots[(z * n + x) as usize];
+            // Water standing in a field: a paddy's, or a ditch's.
+            if here.is_some() && worldgen::settlements::farmland::paddy::flooded(&col) {
+                wet += 1;
+            }
+            let edge = |dx: i32, dz: i32| {
+                let (a, b) = (x + dx, z + dz);
+                a < n && b < n && plots[(b * n + a) as usize].map(|p| p.id) != here.map(|p| p.id)
+            };
+            let color = if col.water_surface().is_some() && !here.is_some_and(|p| p.crop == Crop::Paddy) {
+                [40, 90, 170]
+            } else if col.cover == Cover::Trail {
+                [92, 66, 44]
+            } else if c.land.yard(lx, lz) {
+                [196, 192, 184]
+            } else if let Some(p) = here {
+                cells += 1;
+                worked += (p.managed >= worldgen::settlements::farmland::influence::PASTURE) as usize;
+                tilled += p.crop.tilled() as usize;
+                let from = (farm.at.x - lx as f32 - 0.5).hypot(farm.at.y - lz as f32 - 0.5) - farm.radius;
+                far = far.max(from);
+                if edge(1, 0) || edge(0, 1) { [44, 40, 30] } else { crop_color(p.crop) }
+            } else {
+                Biome::from_u8(c.biome[((lz as f32 / c.cell_size()) as usize).min(c.size - 1) * c.size + ((lx as f32 / c.cell_size()) as usize).min(c.size - 1)])
+                    .map_color()
+                    .map(|v| (v as f32 * 0.55) as u8)
+            };
+            img.put_pixel(x as u32, z as u32, Rgb(color));
+        }
+    }
+    // The land in pieces: columns of a field worked at least as pasture, joined side to
+    // side, on a grid of 2 voxels.
+    let g = (n / 2) as usize;
+    let mut piece = vec![0u32; g * g];
+    let mut sizes: Vec<usize> = Vec::new();
+    for start in 0..g * g {
+        let worked_at = |i: usize| {
+            let (x, z) = ((i % g) as i32 * 2, (i / g) as i32 * 2);
+            plots[(z * n + x) as usize].is_some_and(|p| p.owner == k && p.managed >= worldgen::settlements::farmland::influence::PASTURE)
+        };
+        if piece[start] != 0 || !worked_at(start) {
+            continue;
+        }
+        sizes.push(0);
+        let id = sizes.len() as u32;
+        let mut stack = vec![start];
+        piece[start] = id;
+        while let Some(i) = stack.pop() {
+            *sizes.last_mut().unwrap() += 1;
+            let (x, z) = (i % g, i / g);
+            for (dx, dz) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                let (a, b) = (x as i32 + dx, z as i32 + dz);
+                if a < 0 || b < 0 || a >= g as i32 || b >= g as i32 {
+                    continue;
+                }
+                let j = b as usize * g + a as usize;
+                if piece[j] == 0 && worked_at(j) {
+                    piece[j] = id;
+                    stack.push(j);
+                }
+            }
+        }
+    }
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    let total: usize = sizes.iter().sum();
+    let m2 = |v: usize| v as f32 * 4.0 * 0.16;
+    println!(
+        "  farm {k} at {},{}: {:?} {:?} {:?}, {} people, radius {:.0} m, reach {:.0} m: fields {:.0} m2 ({:.0}% ploughed, {:.0}% pasture or better), out to {:.0} m past the houses; worked land in {} pieces, the largest {:.0}% of it, {} of them over 100 m2; {wet} columns of paddy or ditch water",
+        s.x,
+        s.z,
+        s.kind,
+        s.age,
+        s.region,
+        s.people,
+        farm.radius / 2.5,
+        farm.reach / 2.5,
+        cells as f32 * 0.16,
+        tilled as f32 * 100.0 / cells.max(1) as f32,
+        worked as f32 * 100.0 / cells.max(1) as f32,
+        far / 2.5,
+        sizes.len(),
+        sizes.first().map_or(0.0, |&v| v as f32 * 100.0 / total.max(1) as f32),
+        sizes.iter().filter(|&&v| m2(v) > 100.0).count()
+    );
+    img
 }

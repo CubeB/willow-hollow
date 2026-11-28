@@ -110,6 +110,7 @@ pub(super) fn gather(c: &Continent, seed: u32, land: &Land) -> Vec<Old> {
         let farm = Farm {
             at,
             radius: m(12.0),
+            inner: Vec::new(),
             reach: m(60.0),
             kind: Kind::Hamlet,
             age: Age::Ancient,

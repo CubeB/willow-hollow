@@ -34,6 +34,9 @@ const LEAST: f32 = 0.05;
 /// How long before someone comes to a spot before a stall and after they leave it that
 /// nobody else is given it: the while it takes to walk a few steps.
 const ROOM: f32 = 5.0 / PACE;
+/// The spots before a well, two abreast, in the three rows that stand short of where the
+/// way up between them turns in from the side (`town::AISLE` back, the rows 1.9 apart).
+const AT_A_WELL: usize = 6;
 
 /// Somewhere someone is for a while: from when they get there to when they set off.
 #[derive(Clone, Copy, Debug)]
@@ -243,7 +246,10 @@ fn plan(town: &Town, r: &Resident, day: i64, date: f32, taken: &mut Taken) -> Pl
     // Water is fetched from the well nearest home.
     let well = |taken: &mut Taken, k: i32| -> Option<Want> {
         let i = (0..town.wells.len()).min_by(|&a, &b| town.dist[home][town.wells[a]].total_cmp(&town.dist[home][town.wells[b]]))?;
-        let slot = taken.wells[i];
+        // Round the rows up the way in again rather than on behind them: a row further
+        // back stands where the way turns in behind them (#213). Whoever is given a spot
+        // someone is still at is moved to a free one, as before a stall.
+        let slot = taken.wells[i] % AT_A_WELL;
         taken.wells[i] += 1;
         Some(Want { place: town.wells[i], spot: around(town, town.wells[i], slot, Task::Fetch), start: f32::NEG_INFINITY, stay: 0.2 + 0.15 * d(k + 1) })
     };
@@ -360,9 +366,16 @@ fn plan(town: &Town, r: &Resident, day: i64, date: f32, taken: &mut Taken) -> Pl
             w.push(here(flat(by_gate), -side, Task::Stand, hours.open - 0.1, 0.1));
             // Out behind the flock to the grass, stopping as it stops.
             let from = hours.open + 0.1;
+            let mut last = flat(by_gate);
             for k in 1..=3 {
                 let s = k as f32 / 3.0;
                 let p = gate + dir * (length * s - trail).max(2.0) + side * 1.4;
+                // Not where they stand already: with the grass near the gate the first of
+                // these is the very spot by it, and they would turn there in no time (#213).
+                if p.distance(last) < 1.0 {
+                    continue;
+                }
+                last = p;
                 w.push(here(p, dir, Task::Stand, from + (hours.out - from) * s, LEAST));
             }
             // Watching over it through the day; milking one out on the grass, and down
@@ -387,7 +400,12 @@ fn plan(town: &Town, r: &Resident, day: i64, date: f32, taken: &mut Taken) -> Pl
             }
             w.push(here(flat(by_gate), -side, Task::Stand, to, 0.25));
             w.push(for_(0.8, at(hours.shut + 0.3, inside)));
-            evening(&mut w, taken, if dow >= 5 { 0.45 } else { 0.25 });
+            // Up before dawn for the gate and out with the flock all day, the herder keeps
+            // in of a working evening (#213); on the eve of the day of rest, and on it,
+            // they go out as anyone does.
+            if dow >= 5 {
+                evening(&mut w, taken, 0.45);
+            }
             w.push(bed(22.0 + 0.6 * d(10)));
         }
         Role::Worker if camp_week && !rest => {
@@ -709,14 +727,19 @@ fn settle(town: &Town, mut w: Vec<Want>, taken: &mut Taken) -> Plan {
     }
 }
 
-/// Whether `x` is to stand before a stall, to buy there, rather than behind it to keep it.
+/// Whether `x` is to stand before a stall, to buy there, rather than behind it to keep it,
+/// or before a well to fetch water.
 fn before_stall(town: &Town, x: &Want) -> bool {
-    matches!(town.places[x.place].what, Where::Stall(i) if x.spot.inside.is_none() && x.spot.at != town.behind[i].at)
+    match town.places[x.place].what {
+        Where::Stall(i) => x.spot.inside.is_none() && x.spot.at != town.behind[i].at,
+        Where::Well => x.spot.inside.is_none(),
+        _ => false,
+    }
 }
 
-/// The day that `w` makes, with each spot before a stall in it one that nobody of the
-/// days made already stands on from a little before they come to it until a little after
-/// they leave (#206), so that nobody comes to a spot someone else is still standing on:
+/// The day that `w` makes, with each spot before a stall or a well in it one that nobody
+/// of the days made already stands on from a little before they come to it until a little
+/// after they leave (#206), so that nobody comes to a spot someone else is still standing on:
 /// the spot they were given if it is free then, else the first free from the front, in
 /// a row behind the others if those are all taken. A spot moved changes the walks to it
 /// and from it, and so the hours they come and go a little, and is looked at again.

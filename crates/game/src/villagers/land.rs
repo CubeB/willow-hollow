@@ -222,7 +222,15 @@ impl<'a> Country<'a> {
                 };
                 tile.bound[k] = !patch.is_empty() && bounds::edge(&self.c.land, &patch, col, pi, pj).is_some_and(|e| stands(&e, x + self.origin.0, z + self.origin.1, self.seed));
                 if let Some(w) = &self.within {
-                    let inside = Vec2::new(x as f32 + 0.5, z as f32 + 0.5).distance(w.centre) < w.reach;
+                    // Its own ground is only as far out as its houses and yards reach that
+                    // way round: the fields come in between the outlying ones (#213), and
+                    // are walked as any others.
+                    let p = Vec2::new(x as f32 + 0.5, z as f32 + 0.5);
+                    let houses = self.c.land.owner(x, z).is_none_or(|o| {
+                        let farm = self.c.land.farm(o);
+                        farm.at.distance(p) < farm.edge(p) + 4.0
+                    });
+                    let inside = p.distance(w.centre) < w.reach && houses;
                     if inside && col.worn.is_none() && !w.ways.contains(&(x, z)) {
                         tile.cost[k] = BLOCKED;
                     }

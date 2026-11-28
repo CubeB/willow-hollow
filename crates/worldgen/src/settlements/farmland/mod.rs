@@ -155,7 +155,8 @@ mod tests {
         for (k, f) in c.land.farms.iter().enumerate() {
             // Out in the ploughland, a few fields deep past the margin of grass.
             for a in 0..8 {
-                let p = f.at + Vec2::from_angle(k as f32 * 1.7 + a as f32 * 2.1) * (f.radius + crate::scale::m(24.0) + f.reach * 0.04 * a as f32);
+                let dir = Vec2::from_angle(k as f32 * 1.7 + a as f32 * 2.1);
+                let p = f.at + dir * (f.edge(f.at + dir) + crate::scale::m(12.0) + f.reach * 0.03 * a as f32);
                 let (cx, cz) = (p.x as i32 / CHUNK, p.y as i32 / CHUNK);
                 if c.land.managed(p.x as i32, p.y as i32) >= super::influence::CROPS && !out.contains(&(cx, cz)) {
                     out.push((cx, cz));
