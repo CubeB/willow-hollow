@@ -1,36 +1,32 @@
-//! The little clock under the corner map (#68): a round face with an hour and a minute
-//! hand, and under it a strip of sky with the sun crossing it by day and the moon by
-//! night, where the sky the world is drawn under has them.
+//! The time under the corner map (#68, #216): the part of the season and the hour in
+//! words, "Late summer – 8:54 PM", and under them a line for the horizon with a dashed
+//! circle about its middle, on which the sun and the moon sit opposite each other and go
+//! round with the day.
 //!
-//! A face with hands is read at a glance, by the shape the hands make, where words ("half
-//! past four") have to be read; and it is small and round, as the map's marks are. A
-//! twelve-hour face cannot tell four in the morning from four in the afternoon, but the
-//! strip under it does: the sun is up or it is not.
+//! The words say what a face with hands said only to someone who reads clocks, and say
+//! the season too, which nothing else on the screen did. The circle says the rest at a
+//! glance: whichever of the sun and the moon is above the line is up in the sky now, and
+//! how high it stands is how far into its day or night it is.
 
 use glam::{Vec2, Vec3};
 
-use super::gpu::{self, Instance};
+use super::{
+    Label,
+    gpu::{self, Instance},
+    names,
+};
 use crate::env::Environment;
 
-/// Where the sun and moon are, as the renderer has them (`Environment::sun_pos` and
-/// `sun_dir`), for the strip.
+/// Where the sun is, as the renderer has it (`Environment::sun_pos`), for the circle.
 #[derive(Clone, Copy, Debug)]
 pub struct Sky {
     /// Toward the sun, even at night.
     pub sun: Vec3,
-    /// Toward the moon: the light at night, opposite the sun.
-    pub moon: Vec3,
-    /// How much the moon is out, 0 by day to 1 once the dusk has gone.
-    pub night: f32,
 }
 
 impl Sky {
     pub fn of(env: &Environment) -> Self {
-        let sun = env.sun_pos;
-        // The sky draws the moon at the light by night (`sun_dir`), and the renderer's
-        // moon is put opposite the sun as below whenever it is not the light.
-        let moon = if env.daylight { Vec3::new(-sun.x, (-sun.y).max(0.15), -sun.z).normalize() } else { env.sun_dir };
-        Self { sun, moon, night: smoothstep(-0.06, -0.2, sun.y) }
+        Self { sun: env.sun_pos }
     }
 }
 
@@ -40,103 +36,78 @@ impl Default for Sky {
     }
 }
 
-/// Where the horizon lies in the strip, from -1 at its top to 1 at its foot (as
-/// minimap.wgsl's `HORIZON`).
-const HORIZON: f32 = 0.35;
-
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+/// The hour on a twelve-hour clock: "8:54 PM", "12:05 AM".
+pub fn twelve(hour: f32) -> String {
+    let minutes = (hour.rem_euclid(24.0) * 60.0).floor() as u32 % (24 * 60);
+    let (h, m) = (minutes / 60, minutes % 60);
+    let shown = if h % 12 == 0 { 12 } else { h % 12 };
+    format!("{shown}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
 }
 
-fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+/// The part of the season and the hour, as the corner map has them: "Late summer – 8:54
+/// PM". The season is the journal's (`Stamp::season`), so the two never disagree.
+pub fn words(date: f32, hour: f32) -> String {
+    let season = crate::journal::Stamp { date, ..Default::default() }.season();
+    let mut c = season.chars();
+    let season: String = c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect());
+    format!("{season} \u{2013} {}", twelve(hour))
 }
 
-/// Day, dusk and night, weighed as `Environment::at` weighs its sky, from the sine of the
-/// sun's height.
-fn weights(elev: f32) -> (f32, f32, f32) {
-    let day = smoothstep(-0.02, 0.35, elev);
-    let night = smoothstep(0.05, -0.22, elev);
-    (day, (1.0 - day - night).max(0.0), night)
-}
-
-fn blend(w: (f32, f32, f32), day: [f32; 3], dusk: [f32; 3], night: [f32; 3]) -> [f32; 3] {
-    [0usize, 1, 2].map(|i| day[i] * w.0 + dusk[i] * w.1 + night[i] * w.2)
-}
-
-/// The clock and the strip, laid under a map whose foot is at `foot` (its middle and the
-/// y of its lower edge), `s` the scale of sizes. Returns the strip's middle and half its
-/// size, which the shader keeps the sun, the moon and the hills within.
-pub fn draw(foot: Vec2, s: f32, hour: f32, sky: &Sky, out: &mut Vec<Instance>) -> [f32; 4] {
-    let r = 15.0 * s;
-    let centre = Vec2::new(foot.x, foot.y + 9.0 * s + r);
-    let mut face = Instance::new(gpu::FACE | gpu::FREE, centre.into(), r * 1.3, [0.10, 0.125, 0.16, 0.92]);
-    face.size = [r * 1.3; 2];
-    out.push(face);
-    // The hands, from a little behind the middle: the hour's short, warm and thick, the
-    // minute's long and pale.
-    let h = hour.rem_euclid(24.0);
-    let turn = |a: f32| Vec2::new(a.sin(), -a.cos());
-    for (angle, long, thick, color) in [
-        ((h % 12.0) / 12.0 * std::f32::consts::TAU, 0.50, 0.10, [0.93, 0.84, 0.59, 1.0]),
-        (h.fract() * std::f32::consts::TAU, 0.74, 0.065, [0.95, 0.935, 0.89, 1.0]),
-    ] {
-        let (dir, tail) = (turn(angle), 0.14 * r);
-        let length = long * r;
-        let mut hand = Instance::new(gpu::HAND | gpu::FREE, (centre + dir * (length - tail) * 0.5).into(), 0.0, color);
-        hand.size = [(length + tail) * 0.5, thick * r];
-        hand.dir = dir.into();
-        out.push(hand);
+/// Which way from the circle's middle the sun is, on the screen (y down), a unit vector.
+/// Looking south, as the sky is seen from the land: the sun comes up on the left (east)
+/// and goes down on the right, so its height above the line is its height in the sky.
+/// Only should it stand straight over the south point of the horizon, where it has no
+/// way east or west to go by, is its place taken from the hour instead.
+pub fn sun_way(sky: &Sky, hour: f32) -> Vec2 {
+    let way = Vec2::new(-sky.sun.x, -sky.sun.y);
+    if way.length_squared() > 0.05 * 0.05 {
+        return way.normalize();
     }
-    out.push(Instance::new(gpu::CIRCLE | gpu::FREE, centre.into(), 0.13 * r, [0.93, 0.84, 0.59, 1.0]));
-
-    // The strip of sky, as if looking south: the sun comes up on the left (east) and goes
-    // down on the right, as the hands go round.
-    let half = Vec2::new(52.0 * s, 15.0 * s);
-    let middle = Vec2::new(foot.x, centre.y + r + 8.0 * s + half.y);
-    let strip = [middle.x, middle.y, half.x, half.y];
-    let w = weights(sky.sun.y);
-    let air = blend(w, [0.46, 0.69, 0.90], [0.56, 0.47, 0.66], [0.07, 0.10, 0.21]);
-    let mut back = Instance::new(gpu::SKY | gpu::FREE, middle.into(), 0.0, [air[0], air[1], air[2], 0.95]);
-    back.size = (half + Vec2::splat(8.0 * s)).into();
-    out.push(back);
-    let horizon = middle.y + half.y * HORIZON;
-    let rise = half.y * (1.0 + HORIZON);
-    let body = 4.2 * s;
-    let at = |d: Vec3| Vec2::new(middle.x - d.x / 0.9 * (half.x - body - 3.0 * s), horizon - d.y * (rise - body - 2.0 * s));
-    let mut sky_mark = |kind: u32, p: Vec2, size: f32, color: [f32; 4]| out.push(Instance::new(kind | gpu::IN_SKY, p.into(), size, color));
-    // The stars come out as the dusk goes.
-    if sky.night > 0.0 {
-        for (x, y) in [(-0.62, -0.55), (-0.28, -0.12), (0.08, -0.62), (0.36, -0.28), (0.71, -0.58), (-0.85, -0.05)] {
-            sky_mark(gpu::GLOW, middle + Vec2::new(x, y) * half, 2.2 * s, [0.95, 0.96, 1.0, 0.85 * sky.night]);
-        }
-    }
-    // The glow of dawn and dusk gathers on the horizon where the sun is.
-    if w.1 > 0.0 {
-        let p = Vec2::new(at(sky.sun).x, horizon);
-        sky_mark(gpu::GLOW, p, half.y * 2.8, [1.0, 0.6, 0.3, w.1]);
-    }
-    let sun = at(sky.sun);
-    sky_mark(gpu::GLOW, sun, body * 3.2, [1.0, 0.92, 0.6, 0.55 * (1.0 - w.2)]);
-    sky_mark(gpu::CIRCLE, sun, body / 0.62, mix_alpha(mix3([1.0, 0.86, 0.38], [1.0, 0.64, 0.30], w.1), 1.0));
-    if sky.night > 0.0 {
-        let moon = at(sky.moon);
-        sky_mark(gpu::GLOW, moon, body * 2.6, [0.85, 0.9, 1.0, 0.4 * sky.night]);
-        sky_mark(gpu::CIRCLE, moon, body * 0.9 / 0.62, [0.93, 0.93, 0.86, sky.night]);
-    }
-    let land = blend(w, [0.33, 0.50, 0.29], [0.28, 0.26, 0.30], [0.05, 0.075, 0.09]);
-    let mut hills = Instance::new(gpu::HILLS | gpu::IN_SKY, middle.into(), 0.0, mix_alpha(land, 1.0));
-    hills.size = half.into();
-    out.push(hills);
-    let mut frame = Instance::new(gpu::FRAME | gpu::FREE, middle.into(), 0.0, [1.0; 4]);
-    frame.size = (half + Vec2::splat(2.0)).into();
-    out.push(frame);
-    strip
+    let a = (hour.rem_euclid(24.0) - 6.0) / 12.0 * std::f32::consts::PI;
+    Vec2::new(-a.cos(), -a.sin())
 }
 
-fn mix_alpha(c: [f32; 3], a: f32) -> [f32; 4] {
-    [c[0], c[1], c[2], a]
+/// The time under a map `width` pixels wide whose foot is at `foot` (its middle and the y
+/// of its lower edge), `s` the scale of sizes, on `date` (0 to 1 from the spring equinox)
+/// at `hour`. Returns the y of the foot of what it drew, for anything to go under it.
+pub fn draw(foot: Vec2, width: f32, s: f32, date: f32, hour: f32, sky: &Sky, out: &mut Vec<Instance>, labels: &mut Vec<Label>) -> f32 {
+    let top = foot.y + 6.0 * s;
+    let r = 13.0 * s;
+    let text_y = top + 11.0 * s;
+    let horizon = top + 25.0 * s + r;
+    let bottom = horizon + r + 9.0 * s;
+    // A panel as dark as the map's under it, for the words and the circle to read on
+    // over whatever the world is behind.
+    let mut panel = Instance::new(gpu::BOX | gpu::FREE, [foot.x, (top + bottom) * 0.5], 0.0, [0.075, 0.095, 0.125, 0.78]);
+    // A box is drawn three pixels in from its size, for its shadow.
+    panel.size = [width * 0.5 + 3.0, (bottom - top) * 0.5 + 3.0];
+    out.push(panel);
+
+    let text = words(date, hour);
+    let size = (13.0 * s).min((width - 14.0 * s) / names::width(&text, 1.0).max(1.0));
+    labels.push(Label { pos: [foot.x, text_y], text, size, color: [250, 248, 240, 240], left: false, right: false });
+
+    let middle = Vec2::new(foot.x, horizon);
+    // The circle they go round, dashed, fainter under the line (see minimap.wgsl).
+    let mut ring = Instance::new(gpu::DASHED | gpu::FREE, middle.into(), r + 2.0, [0.95, 0.935, 0.89, 0.8]);
+    ring.size = [r + 2.0; 2];
+    out.push(ring);
+    // The horizon, reaching well out either side of the circle.
+    let mut line = Instance::new(gpu::LINE | gpu::FREE, middle.into(), 0.0, [0.95, 0.935, 0.89, 0.95]);
+    line.size = [r + 26.0 * s, 1.0 + 0.4 * s];
+    out.push(line);
+
+    // Whichever is under the line is dimmed, as it is down.
+    let sun = sun_way(sky, hour);
+    let up = |way: Vec2| if way.y <= 0.0 { 1.0 } else { 0.4 };
+    let at = middle + sun * r;
+    out.push(Instance::new(gpu::GLOW | gpu::FREE, at.into(), 9.0 * s, [1.0, 0.86, 0.5, 0.7 * up(sun)]));
+    out.push(Instance::new(gpu::CIRCLE | gpu::FREE, at.into(), 6.4 * s, [1.0, 0.80, 0.32, up(sun)]));
+    let moon = -sun;
+    let at = middle + moon * r;
+    out.push(Instance::new(gpu::GLOW | gpu::FREE, at.into(), 7.0 * s, [0.80, 0.86, 1.0, 0.4 * up(moon)]));
+    out.push(Instance::new(gpu::MOON | gpu::FREE, at.into(), 4.6 * s, [0.93, 0.93, 0.86, up(moon)]));
+    bottom
 }
 
 #[cfg(test)]
@@ -144,27 +115,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sun_crosses_by_day_and_the_moon_by_night() {
-        let foot = Vec2::new(500.0, 300.0);
-        let place = |hour: f32| {
-            let sky = Sky::of(&Environment::at(hour, 0.25));
-            let mut out = Vec::new();
-            let strip = draw(foot, 1.0, hour, &sky, &mut out);
-            (sky, strip)
-        };
-        // Up on the left in the morning, high at noon, low on the right in the evening.
-        let (morning, strip) = place(8.0);
-        let (noon, _) = place(12.0);
-        let (evening, _) = place(16.0);
-        let horizon = strip[1] + strip[3] * HORIZON;
-        assert!(morning.sun.y > 0.0 && noon.sun.y > morning.sun.y && evening.sun.y > 0.0);
-        assert!(-morning.sun.x < 0.0 && -evening.sun.x > 0.0, "the sun goes from east to west");
-        assert!(strip[1] - strip[3] > foot.y, "the strip is under the map");
-        assert!(horizon < strip[1] + strip[3]);
-        // At night the moon is out and crosses the same way.
-        let (late, _) = place(22.0);
-        let (small, _) = place(2.0);
-        assert_eq!((noon.night, late.night), (0.0, 1.0));
-        assert!(late.moon.y > 0.0 && -late.moon.x < -small.moon.x);
+    fn the_hour_reads_on_a_twelve_hour_clock() {
+        assert_eq!(twelve(20.9), "8:54 PM");
+        assert_eq!(twelve(0.05), "12:03 AM");
+        assert_eq!(twelve(12.5), "12:30 PM");
+        assert_eq!(twelve(11.999), "11:59 AM");
+        assert_eq!(twelve(23.99), "11:59 PM");
+        assert_eq!(twelve(24.0), "12:00 AM");
+        assert_eq!(twelve(9.0), "9:00 AM");
+    }
+
+    #[test]
+    fn the_words_give_the_part_of_the_season_and_the_hour() {
+        // Late summer runs from two thirds of the way through the summer quarter.
+        assert_eq!(words(0.25 + 0.25 * 0.8, 20.9), "Late summer \u{2013} 8:54 PM");
+        assert_eq!(words(0.01, 6.0), "Early spring \u{2013} 6:00 AM");
+        assert_eq!(words(0.75 + 0.25 * 0.5, 0.0), "Midwinter \u{2013} 12:00 AM");
+    }
+
+    /// Whichever of the sun and the moon is up in the sky is over the line, and the sun
+    /// goes from the left to the right through the day.
+    #[test]
+    fn the_sun_is_over_the_line_by_day_and_the_moon_by_night() {
+        let way = |hour: f32| sun_way(&Sky::of(&Environment::at(hour, 0.25)), hour);
+        let (morning, noon, evening, midnight) = (way(8.0), way(12.0), way(16.0), way(0.0));
+        assert!(morning.y < 0.0 && noon.y < morning.y && evening.y < 0.0, "{morning} {noon} {evening}");
+        assert!(morning.x < 0.0 && evening.x > 0.0, "the sun goes from east to west: {morning} {evening}");
+        // At midnight the sun is under the line, so the moon, opposite it, is over it.
+        assert!(midnight.y > 0.0 && (-midnight).y < 0.0, "{midnight}");
+        for hour in [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0] {
+            let sky = Sky::of(&Environment::at(hour, 0.6));
+            let w = sun_way(&sky, hour);
+            assert!((w.length() - 1.0).abs() < 1e-4);
+            assert_eq!(w.y < 0.0, sky.sun.y > 0.0, "{hour}: the sun is drawn up exactly when it is up");
+        }
+    }
+
+    /// The longest words there are fit under the corner map at its smallest.
+    #[test]
+    fn the_longest_words_fit_under_the_map() {
+        let s = 0.75;
+        let width = 140.0;
+        let mut out = Vec::new();
+        for date in (0..48).map(|k| k as f32 / 48.0 + 0.001) {
+            for hour in [10.0f32, 12.9, 22.99] {
+                let mut labels = Vec::new();
+                draw(Vec2::new(500.0, 200.0), width, s, date, hour, &Sky::default(), &mut out, &mut labels);
+                let l = &labels[0];
+                assert!(names::width(&l.text, l.size) <= width - 14.0 * s + 0.01, "{}", l.text);
+                assert!(l.size >= 9.0, "{} is written {} tall", l.text, l.size);
+            }
+        }
     }
 }

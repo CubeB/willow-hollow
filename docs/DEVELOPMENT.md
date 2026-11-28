@@ -180,10 +180,18 @@ passed are visited, which is what puts a name on the things people built. `--tim
 ./target/release/game.exe --seed 1 --screenshot map.png --over 36830,35610,2 --time 10 --weather clear --no-audio --bigmap 6 --bigmap-turn 200,40 --walked "21846,27358;26424,28346;30866,30264;33928,37020"
 ```
 
-Under the corner map is a little clock (`minimap/clock.rs`, #68): a face with an hour
-and a minute hand, and a strip of sky with the sun or the moon in it where the renderer
-has them (`Environment::sun_pos` and `sun_dir`), seen looking south. It goes with the
-corner map, so `--minimap` with `--time` shows it.
+Under the corner map is the time (`minimap/clock.rs`, #68, #216): the part of the season
+and the hour in words ("Late summer – 8:54 PM", the season as the journal has it), and a
+horizon line with a dashed circle on it, on which the sun sits where the renderer has it
+(`Environment::sun_pos`, seen looking south) and the moon opposite, whichever is up over
+the line. It goes with the corner map, so `--minimap` with `--time` and `--date` shows it.
+
+Clicking a settlement the large map shows (visited or charted) opens its plan
+(`minimap/plan.rs`, #216): the settlement close in from overhead, north up, with each
+building marked by its use, its well, tree, shrine and market, who has an errand on the
+tavern's board this week (by their house), and a legend; Esc or the button goes back to
+the map. `--plan` with `--bigmap` opens the plan of the settlement nearest the camera
+for a screenshot, e.g. `--over 13260,25792,4 --bigmap 3 --plan` for Edthorpe on seed 1.
 
 Indoors and in caves the eye opens up to the dark (`Environment::adapt`, from
 `player::enclosure`, which a screenshot logs as `shut in`). A cave's dark is in the

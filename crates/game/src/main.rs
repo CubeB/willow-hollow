@@ -165,6 +165,8 @@ struct Options {
     /// player, in metres east and south.
     shot_turn: Option<(f32, f32)>,
     shot_pan: Option<glam::DVec2>,
+    /// With `--bigmap`, the plan of the settlement nearest the camera open over it (#216).
+    shot_plan: bool,
     /// Show the pack's window on a screenshot, with a few things in it.
     shot_pack: bool,
     /// Show the hotbar on a screenshot, with a few things in it.
@@ -263,6 +265,7 @@ impl Default for Options {
             shot_map: None,
             shot_turn: None,
             shot_pan: None,
+            shot_plan: false,
             shot_pack: false,
             shot_hotbar: false,
             shot_prompt: None,
@@ -402,6 +405,8 @@ Options hold for one run. Settings and your place in each world are saved betwee
   --bigmap-turn YAW,PITCH  with --bigmap, the large map turned YAW and tilted PITCH degrees
                         (as a right drag would; the map opens at about -17,49)
   --bigmap-pan X,Z      with --bigmap, the large map moved X metres east and Z south
+  --plan                with --bigmap, the plan of the settlement nearest the camera open
+                        over the large map, as a click on it opens it
   --walked X,Z;X,Z..    on a screenshot's map, as if walked from X,Z through the rest
                         to the start
   --ambient S           seconds of ambient life before a screenshot (default 8)
@@ -596,6 +601,7 @@ fn parse_args() -> Result<Options> {
                 let v = list::<f32>(&value()?, ',', 2)?;
                 o.shot_turn = Some((v[0], v[1]));
             }
+            "--plan" => o.shot_plan = true,
             "--bigmap-pan" => {
                 let v = list::<f64>(&value()?, ',', 2)?;
                 o.shot_pan = Some(glam::DVec2::new(m64(v[0]), m64(v[1])));
@@ -2793,6 +2799,8 @@ impl Running {
         self.map.corner = self.settings.minimap;
         self.map.hour = self.env.time;
         self.map.sky = minimap::clock::Sky::of(&self.env);
+        self.map.date = self.env.date;
+        self.map.today = villagers::day_number(self.env.time, self.env.date, self.env.year, self.settings.year_days);
         self.map.met = self.travellers.marks();
         let (quarried, charted): (Vec<_>, Vec<_>) = self.journal.charted().iter().partition(|c| villagers::notices::by_masons(&c.key));
         self.map.charted = charted.iter().map(|c| (c.at, c.reach)).collect();
@@ -3078,7 +3086,10 @@ impl ApplicationHandler for App {
             } else if r.talk.is_some() {
                 r.choose_talk(r.talk.as_ref().map_or(0, |t| t.choices.len().saturating_sub(1)));
             } else if r.map.open {
-                r.set_map(false);
+                // From a settlement's plan back to the large map, and from that to the game.
+                if !r.map.back() {
+                    r.set_map(false);
+                }
             } else if r.pack_open {
                 r.set_pack(false);
             } else if r.journal_open {
@@ -3152,6 +3163,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if r.map.open && !r.show_settings => {
                 r.drag = (state == ElementState::Pressed).then(|| r.last_cursor_seen.unwrap_or((f64::NAN, f64::NAN)));
+                r.map.press(state == ElementState::Pressed, r.last_cursor_seen);
             }
             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } if r.map.open && !r.show_settings => {
                 r.turning = (state == ElementState::Pressed).then(|| r.last_cursor_seen.unwrap_or((f64::NAN, f64::NAN)));
@@ -3897,6 +3909,11 @@ fn main() -> Result<()> {
             map.quarried = quarried.clone();
             map.told = lit_at.and_then(|(_, told)| told).map(|t| t.0).into_iter().collect();
             map.reveal_about(&shown, m(CHARTED_LAND));
+            map.date = env.date;
+            map.today = villagers::day_number(env.time, env.date, env.year, settings.year_days);
+            if opts.shot_plan && large.is_some() && !map.show_plan_near(glam::DVec2::new(camera.pos.x, camera.pos.z), opts.size) {
+                log::warn!("--plan: no settlement the map knows near the camera");
+            }
             map.settle(&gpu, camera.pos, camera.forward());
             map
         });
@@ -3999,6 +4016,7 @@ fn main() -> Result<()> {
             let Some(map) = &mut map else { return };
             map.hour = env.time;
             map.sky = minimap::clock::Sky::of(&env);
+            map.date = env.date;
             map.update(&gpu, camera.pos, camera.forward(), true, 0.0);
             map.draw(&gpu, encoder, view, opts.size);
             if text {

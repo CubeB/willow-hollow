@@ -29,6 +29,10 @@
 //! and those of what people built once they have been visited. The corner map has one
 //! name, along its foot: the place stood at, or the region.
 //!
+//! Clicking a settlement on the large map opens its plan ([`plan`], #216): the settlement
+//! close in from overhead, with what each of its buildings is, its places and who has an
+//! errand to offer.
+//!
 //! [`build`] is the older still image of a whole continent, for `--map FILE`.
 
 pub mod clock;
@@ -37,6 +41,7 @@ pub mod light;
 pub mod marks;
 pub mod names;
 pub mod picture;
+pub mod plan;
 pub mod relief;
 pub mod reveal;
 
@@ -59,7 +64,7 @@ use worldgen::{
     world::GameWorld,
 };
 
-use crate::gfx::Gpu;
+use crate::{gfx::Gpu, villagers::town::Town};
 use gpu::{Instance, MapGpu, ReliefGpu, Uniforms};
 use marks::{Kind, Mark};
 use names::Name;
@@ -76,6 +81,12 @@ const LARGE_START: f64 = m64(2400.0);
 const YAW: f32 = -0.3;
 const PITCH: f32 = 0.86;
 const PITCH_RANGE: (f32, f32) = (0.45, 1.45);
+/// How steeply a settlement's plan is looked down on: from nearly overhead, as a plan is
+/// drawn, but enough from the south that its houses still stand up as houses.
+const PLAN_PITCH: f32 = 1.38;
+/// How near a settlement's mark on the large map a click must be to open its plan, in
+/// pixels on a window 720 high.
+const CLICK: f32 = 16.0;
 /// The large map's field of view, top to bottom.
 const FOV: f32 = 0.5;
 /// How many pixels wide a column of the large map's model is, about, on a window 720 high.
@@ -167,6 +178,9 @@ enum Answer {
     Picture(Key, Arc<Vec<u8>>),
     Reveal(Key, Option<Reveal>),
     Relief(Box<Relief>),
+    /// A settlement's people, made for its plan: its continent, its index there, and
+    /// None if it could not be made.
+    Town(Key, usize, Option<Box<Town>>),
 }
 
 enum Disk {
@@ -350,8 +364,24 @@ pub struct Minimap {
     /// How rested the player is, 0 to 1 (see rested.rs): a quiet word under the corner
     /// map while it lasts.
     pub rested: f32,
-    /// Where the sun and moon are, for the clock under the corner map (clock.rs).
+    /// Where the sun is, for the circle under the corner map (clock.rs).
     pub sky: clock::Sky,
+    /// The time of year, 0 to 1 from the spring equinox, and which day of the world it
+    /// is (`villagers::day_number`): for the words under the corner map, and the errands
+    /// on a settlement's plan.
+    pub date: f32,
+    pub today: i64,
+    /// The plan of a settlement open over the large map, if one is (#216).
+    plan: Option<plan::Plan>,
+    /// Where on the screen each settlement that can be clicked was drawn on the large map
+    /// last frame, with its continent and its mark's place, world x and z.
+    clickable: Vec<(Vec2, Key, DVec2)>,
+    /// Where the left button went down on the large map, to tell a click from a drag.
+    pressed: Option<Vec2>,
+    /// For the threads a settlement's plan is made on.
+    reply: Sender<Answer>,
+    /// The size of the screen the map was last drawn on, in pixels.
+    window: Vec2,
     /// Where the parties of settlers the player has met have got to, in world voxels.
     pub met: Vec<DVec2>,
     /// The country a guild house's wayfarers have charted (#207), its middle in world
@@ -430,6 +460,7 @@ impl Minimap {
             .expect("map thread");
         let (relief_ask, reliefs) = channel::<Request>();
         let (w, to_main) = (world.clone(), reply.clone());
+        let plans = reply.clone();
         std::thread::Builder::new()
             .name("map relief".into())
             .spawn(move || {
@@ -500,6 +531,13 @@ impl Minimap {
             told: Vec::new(),
             rested: 0.0,
             sky: clock::Sky::default(),
+            date: 0.0,
+            today: 0,
+            plan: None,
+            clickable: Vec::new(),
+            pressed: None,
+            reply: plans,
+            window: Vec2::new(1280.0, 720.0),
             met: Vec::new(),
             charted: Vec::new(),
             quarried: Vec::new(),
@@ -543,6 +581,9 @@ impl Minimap {
 
     /// Opens or closes the large map, opening on the player.
     pub fn set_open(&mut self, open: bool) {
+        if !open {
+            self.back();
+        }
         if open && !self.open {
             self.look = xz(self.player);
             self.aim = None;
@@ -554,6 +595,10 @@ impl Minimap {
 
     /// Zooms the large map in by `lines` of the mouse wheel.
     pub fn zoom(&mut self, lines: f32) {
+        // A plan is drawn at the one zoom that shows the whole settlement.
+        if self.plan.is_some() {
+            return;
+        }
         self.span = (self.span * 0.85f64.powf(lines as f64)).clamp(LARGE_SPAN.0, LARGE_SPAN.1);
     }
 
@@ -564,6 +609,9 @@ impl Minimap {
 
     /// Moves the large map with the mouse, by pixels: the ground follows the cursor.
     pub fn drag(&mut self, dx: f32, dy: f32) {
+        if self.plan.is_some() {
+            return;
+        }
         let per_px = self.span / self.side.max(1.0) as f64;
         let (sin, cos) = (self.yaw.sin() as f64, self.yaw.cos() as f64);
         let (right, ahead) = (DVec2::new(cos, -sin), DVec2::new(-sin, -cos));
@@ -573,6 +621,9 @@ impl Minimap {
 
     /// Turns and tilts the large map with the mouse, by pixels.
     pub fn turn(&mut self, dx: f32, dy: f32) {
+        if self.plan.is_some() {
+            return;
+        }
         self.yaw = (self.yaw - dx * 0.006).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch + dy * 0.005).clamp(PITCH_RANGE.0, PITCH_RANGE.1);
     }
@@ -589,6 +640,134 @@ impl Minimap {
     pub fn shift(&mut self, by: DVec2) {
         self.look += by;
         self.aim = None;
+    }
+
+    /// The left button has gone down (`down`) or up on the large map with the cursor at
+    /// `cursor`, in pixels, if it has been seen: a press and a release in nearly the same
+    /// place is a click, which opens the plan of the settlement clicked on, or on a
+    /// plan's button goes back to the map. Anything further is a drag, which moves it.
+    pub fn press(&mut self, down: bool, cursor: Option<(f64, f64)>) {
+        let at = cursor.map(|(x, y)| Vec2::new(x as f32, y as f32));
+        if down {
+            self.pressed = at;
+            return;
+        }
+        if let (Some(from), Some(at)) = (self.pressed.take(), at)
+            && from.distance(at) <= 5.0 * self.scale
+        {
+            self.click(at);
+        }
+    }
+
+    /// A click on the large map at `at`, in pixels.
+    pub fn click(&mut self, at: Vec2) {
+        if let Some(p) = &self.plan {
+            if at.cmpge(p.button.0).all() && at.cmple(p.button.1).all() {
+                self.back();
+            }
+            return;
+        }
+        let reach = CLICK * self.scale;
+        let hit = self.clickable.iter().filter(|c| c.0.distance(at) <= reach).min_by(|a, b| a.0.distance(at).total_cmp(&b.0.distance(at)));
+        if let Some(&(_, key, mark)) = hit
+            && let Some(k) = self.known.get(&key).and_then(|k| plan::settlement_at(&k.sheet.continent, mark, 4.0))
+        {
+            self.open_plan(key, k, false);
+        }
+    }
+
+    /// Closes a settlement's plan, if one is open, going back to the large map as it was
+    /// looked at before: true if one was.
+    pub fn back(&mut self) -> bool {
+        let Some(p) = self.plan.take() else { return false };
+        (self.look, self.span, self.yaw, self.pitch) = (p.before.look, p.before.span, p.before.yaw, p.before.pitch);
+        self.aim = None;
+        true
+    }
+
+    /// Opens the plan of settlement `k` of continent `key`, its people made on a thread of
+    /// their own, or here and now if `wait` (for screenshots).
+    fn open_plan(&mut self, key: Key, k: usize, wait: bool) {
+        let Some(c) = self.known.get(&key).map(|k| k.sheet.continent.clone()) else { return };
+        let net = &c.trails;
+        let (Some(s), Some(layout)) = (net.settlements.get(k), net.layouts.get(k)) else { return };
+        let o = origin(key);
+        let centre = o + s.at().as_dvec2();
+        // As far as its furthest wall, from its layout, so that the plan is drawn at the
+        // one zoom from the first, before its people have been made.
+        let reach = net.plots[layout.plots.clone()]
+            .iter()
+            .flat_map(|p| [p.walls.0, p.walls.1 + glam::IVec2::ONE])
+            .map(|v| (o + v.as_dvec2()).distance(centre))
+            .fold(s.kind.green() as f64 * 2.0, f64::max);
+        let name = net.names.settlement(k).map_or_else(|| "A settlement".to_string(), |p| p.name.clone());
+        let before = match &self.plan {
+            Some(p) => p.before,
+            None => plan::Before { look: self.look, span: self.span, yaw: self.yaw, pitch: self.pitch },
+        };
+        log::info!("the plan of {name} opened: {:.0} m across", reach * 2.0 / VOXELS_PER_METRE as f64);
+        self.plan = Some(plan::Plan { key, k, name, centre, reach, contents: None, before, button: (Vec2::ZERO, Vec2::ZERO) });
+        (self.look, self.yaw, self.pitch, self.aim) = (centre, 0.0, PLAN_PITCH, None);
+        self.frame_plan(reach, self.window);
+        let (lives, seed) = (self.world.lives(key.0, key.1, &c), self.world.seed());
+        if wait {
+            let town = Town::build_in(&c, seed, key, k, &lives).map(Box::new);
+            self.took_town(key, k, town);
+            return;
+        }
+        let reply = self.reply.clone();
+        let made = std::thread::Builder::new().name("map plan".into()).spawn(move || {
+            crate::threads::background();
+            let _ = reply.send(Answer::Town(key, k, Town::build_in(&c, seed, key, k, &lives).map(Box::new)));
+        });
+        if made.is_err() {
+            log::warn!("could not start a thread to draw up a settlement's plan");
+            self.back();
+        }
+    }
+
+    /// Where a settlement's plan reaching `reach` voxels from its middle is drawn on a
+    /// screen `screen` pixels: the left edge of the part of it right of the legend, that
+    /// part's size, and the voxels to a pixel that fit the whole settlement in it. Sets
+    /// the large map's zoom to match, so that its model is made for the plan.
+    fn frame_plan(&mut self, reach: f64, screen: Vec2) -> (f32, Vec2, f64) {
+        let s = (screen.y / 720.0).max(0.75);
+        let left = (plan::legend_width(screen.x, s) + 32.0 * s).min(screen.x * 0.6);
+        let area = Vec2::new(screen.x - left, screen.y);
+        // The whole settlement and a margin.
+        let per_px = ((reach * 2.0 + m64(20.0)) / (area.x.min(area.y) as f64 * 0.94)).max(0.05);
+        self.side = (screen.x.min(screen.y) * 0.86).floor();
+        self.scale = s;
+        self.span = per_px * self.side as f64;
+        (left, area, per_px)
+    }
+
+    /// Takes the people of settlement `k` of continent `key`, made for its plan.
+    fn took_town(&mut self, key: Key, k: usize, town: Option<Box<Town>>) {
+        let Some(p) = self.plan.as_mut().filter(|p| p.key == key && p.k == k) else { return };
+        let Some(c) = self.known.get(&key).map(|k| k.sheet.continent.clone()) else { return };
+        match town {
+            Some(town) => p.contents = Some(plan::contents(&town, &c, self.today)),
+            None => {
+                log::warn!("the people of {} could not be made for its plan", p.name);
+                self.back();
+            }
+        }
+    }
+
+    /// Opens the plan of the settlement nearest `at` (world x and z) that the map knows,
+    /// waiting for it, for screenshots: false if there is none within a few kilometres.
+    pub fn show_plan_near(&mut self, at: DVec2, screen: (u32, u32)) -> bool {
+        self.window = Vec2::new(screen.0 as f32, screen.1 as f32);
+        let nearest = self
+            .known
+            .iter()
+            .flat_map(|(key, k)| k.sheet.marks.iter().filter(|m| m.kind == Kind::Settlement).map(move |m| (*key, m.at)))
+            .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
+        let Some((key, mark)) = nearest.filter(|n| n.1.distance(at) < m64(3000.0)) else { return false };
+        let Some(k) = self.known.get(&key).and_then(|c| plan::settlement_at(&c.sheet.continent, mark, 4.0)) else { return false };
+        self.open_plan(key, k, true);
+        self.plan.is_some()
     }
 
     /// How the large map is looked at on a screen `w` by `h`.
@@ -747,6 +926,7 @@ impl Minimap {
                 r.indices = Vec::new();
                 *model = Some(*r);
             }
+            Answer::Town(key, k, town) => self.took_town(key, k, town),
             Answer::Reveal(key, loaded) => {
                 let mut r = loaded.unwrap_or_default();
                 for (at, radius, walked) in self.loading.remove(&key).unwrap_or_default() {
@@ -1132,6 +1312,7 @@ impl Minimap {
     /// Draws the map over `target`, `size` pixels.
     pub fn draw(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: (u32, u32)) {
         self.labels.clear();
+        self.window = Vec2::new(size.0 as f32, size.1 as f32);
         if !self.open && !self.corner {
             return;
         }
@@ -1141,7 +1322,7 @@ impl Minimap {
             return;
         }
         let f = self.frame(w, h);
-        let mut u = Uniforms {
+        let u = Uniforms {
             screen: [w, h],
             centre: f.centre.into(),
             half: f.half.into(),
@@ -1175,17 +1356,17 @@ impl Minimap {
             labels.push(Label { pos: [f.centre.x, f.centre.y + f.half.y - 10.0 * f.s], text: name.clone(), size, color: [INK[0], INK[1], INK[2], 235], left: false, right: false });
         }
 
-        // Rested (#37): a word in the warm of firelight under the map's corner, fading as
-        // it wears off, and nothing at all once it has.
+        // The season and the hour in words under the map, and the sun and the moon going
+        // round over and under a horizon under those (#216).
+        let foot = clock::draw(Vec2::new(f.centre.x, f.centre.y + f.half.y), f.half.x * 2.0, f.s, self.date, self.hour, &self.sky, &mut out, &mut labels);
+
+        // Rested (#37): a word in the warm of firelight under all that, fading as it wears
+        // off, and nothing at all once it has.
         if self.rested > 0.01 {
             let fade = (self.rested * 1.6).min(1.0);
-            let at = [f.centre.x - f.half.x + 4.0 * f.s, f.centre.y + f.half.y + 16.0 * f.s];
+            let at = [f.centre.x - f.half.x + 4.0 * f.s, foot + 14.0 * f.s];
             labels.push(Label { pos: at, text: "Rested".into(), size: 13.0 * f.s, color: [255, 214, 150, (235.0 * fade) as u8], left: true, right: false });
         }
-
-        // The hour on a little clock under the map, and the sun or moon across a strip of
-        // sky under that.
-        u.strip = clock::draw(Vec2::new(f.centre.x, f.centre.y + f.half.y), f.s, self.hour, &self.sky, &mut out);
 
         // The player, always facing up the map, and where north has got to.
         if let Some((me, _)) = place(xz(self.player)) {
@@ -1215,6 +1396,10 @@ impl Minimap {
     /// Draws the large map: the land seen so far as a model looked down on at a slant,
     /// with the places on it, the player, a compass and where and when this is.
     fn draw_large(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: (u32, u32)) {
+        if self.plan.is_some() {
+            self.draw_plan(gpu, encoder, target, size);
+            return;
+        }
         let (w, h) = (size.0 as f32, size.1 as f32);
         let s = (h / 720.0).max(0.75);
         self.side = (w.min(h) * 0.86).floor();
@@ -1256,6 +1441,19 @@ impl Minimap {
         let mut named: Vec<Name> = Vec::new();
         self.marks(&f, &place, None, models, &mut out, Some(&mut named));
         self.names(&f, &place, &mut named);
+        // The settlements the map shows can be clicked for their plans (#216): those it
+        // has an icon for, visited or charted.
+        let mut clickable = Vec::new();
+        for (key, k) in &self.known {
+            for (mark, &visited) in k.sheet.marks.iter().zip(&k.visited).filter(|(m, _)| m.kind == Kind::Settlement) {
+                if (visited || told_of(mark, true, &self.charted, &self.quarried))
+                    && let Some((p, true)) = place(mark.at)
+                    && f.edge(p) < -3.0
+                {
+                    clickable.push((p, *key, mark.at));
+                }
+            }
+        }
 
         let white = [250, 248, 240, 255];
         let me = xz(self.player);
@@ -1298,8 +1496,8 @@ impl Minimap {
             let wide = names::width(region, 30.0 * s);
             taken.push((Vec2::new(w - 112.0 * s - wide, 22.0 * s), Vec2::new(w - 112.0 * s, 66.0 * s)));
         }
-        taken.push((Vec2::new(0.0, 0.0), Vec2::new(360.0 * s, 34.0 * s)));
-        taken.push(about(Vec2::new(w * 0.5, h - 20.0 * s), Vec2::new(300.0 * s, 12.0 * s)));
+        taken.push((Vec2::new(0.0, 0.0), Vec2::new(440.0 * s, 34.0 * s)));
+        taken.push(about(Vec2::new(w * 0.5, h - 20.0 * s), Vec2::new(400.0 * s, 12.0 * s)));
         if let Some((p, _)) = place(me) {
             taken.push(about(p, Vec2::splat(9.0 * s)));
         }
@@ -1309,13 +1507,7 @@ impl Minimap {
         }
         labels.push(Label {
             pos: [16.0 * s, 20.0 * s],
-            text: format!(
-                "X {:.0}   Z {:.0}      {}:{:02}      1:{zoom}",
-                metres(self.player.x),
-                metres(self.player.z),
-                hour as u32,
-                (hour.fract() * 60.0) as u32
-            ),
+            text: format!("X {:.0}   Z {:.0}      {}      1:{zoom}", metres(self.player.x), metres(self.player.z), clock::words(self.date, hour)),
             size: 14.0 * s,
             color: white,
             left: true,
@@ -1323,7 +1515,7 @@ impl Minimap {
         });
         labels.push(Label {
             pos: [w * 0.5, h - 20.0 * s],
-            text: "M or Esc to close      wheel to zoom      drag to move      right drag to turn".into(),
+            text: "M or Esc to close      wheel to zoom      drag to move      right drag to turn      click a settlement for its plan".into(),
             size: 12.0 * s,
             color: [225, 222, 214, 200],
             left: false,
@@ -1336,10 +1528,67 @@ impl Minimap {
             view.transform * Mat4::from_translation(Vec3::new(corner.x, 0.0, corner.y)) * Mat4::from_scale(Vec3::splat(r.step as f32))
         });
         self.labels = labels;
+        self.clickable = clickable;
         self.gpu.load(gpu, &u, &out);
         self.gpu.pass(encoder, target, 0..1);
         if let Some(transform) = transform {
             self.relief_gpu.draw(gpu, encoder, target, size, transform, None, self.hour, self.clock);
+        }
+        self.gpu.pass(encoder, target, 1..out.len() as u32);
+    }
+
+    /// Draws a settlement's plan over the large map (#216): the large map's model of it,
+    /// close in from nearly overhead and north up, to the right of a legend, with a mark
+    /// on each of its buildings and places.
+    fn draw_plan(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: (u32, u32)) {
+        let Some((reach, centre)) = self.plan.as_ref().map(|p| (p.reach, p.centre)) else { return };
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let s = (h / 720.0).max(0.75);
+        let screen = Vec2::new(w, h);
+        let (left, area, per_px) = self.frame_plan(reach, screen);
+        self.look = centre;
+        let view = look_down(self.look, per_px as f32, self.yaw, self.pitch, self.aim.unwrap_or(0.0), Vec2::new(left, 0.0), area);
+        let u = Uniforms {
+            screen: [w, h],
+            centre: (screen * 0.5).into(),
+            half: (screen * 0.5 + Vec2::splat(4.0)).into(),
+            voxels_per_px: per_px as f32,
+            time: self.clock,
+            ..Default::default()
+        };
+        let mut out = Vec::with_capacity(96);
+        let mut veil = Instance::new(gpu::VEIL, (screen * 0.5).into(), 0.0, [0.075, 0.095, 0.125, 0.9]);
+        veil.size = [w * 0.5 + 1.0, h * 0.5 + 1.0];
+        out.push(veil);
+        let relief = self.relief.as_ref();
+        let level = relief.map_or(0.0, |r| r.level * r.step as f32);
+        let place = |at: DVec2| match relief.and_then(|r| Some((r.top_at(at.x, at.y)?, r.step))) {
+            Some((top, step)) => view.px(at, top + step as f32).map(|p| (p, true)),
+            None => view.px(at, level).map(|p| (p, false)),
+        };
+        let mut labels = Vec::new();
+        let Some(p) = &self.plan else { return };
+        let button = plan::draw(p, &place, screen, s, &mut out, &mut labels);
+        // North is up, as on a plan; a small N says so.
+        let north = Vec2::new(w - 30.0 * s, 34.0 * s);
+        let mut bar = Instance::new(gpu::LINE | gpu::FREE, (north + Vec2::new(0.0, 14.0 * s)).into(), 0.0, [0.98, 0.97, 0.94, 0.95]);
+        bar.size = [10.0 * s, 1.6 * s];
+        bar.dir = [0.0, 1.0];
+        out.push(bar);
+        labels.push(Label { pos: north.into(), text: "N".into(), size: 15.0 * s, color: [250, 248, 240, 255], left: false, right: false });
+        let transform = relief.map(|r| {
+            let corner = (DVec2::new(r.origin.0 as f64, r.origin.1 as f64) * r.step as f64 - self.look).as_vec2();
+            view.transform * Mat4::from_translation(Vec3::new(corner.x, 0.0, corner.y)) * Mat4::from_scale(Vec3::splat(r.step as f32))
+        });
+        self.labels = labels;
+        if let Some(p) = &mut self.plan {
+            p.button = button;
+        }
+        self.gpu.load(gpu, &u, &out);
+        self.gpu.pass(encoder, target, 0..1);
+        if let Some(transform) = transform {
+            let within = [left.round() as u32, 0, area.x.round() as u32, size.1];
+            self.relief_gpu.draw(gpu, encoder, target, size, transform, Some(within), self.hour, self.clock);
         }
         self.gpu.pass(encoder, target, 1..out.len() as u32);
     }
