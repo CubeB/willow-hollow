@@ -444,8 +444,11 @@ impl Trips {
     /// Everyone away from the settlements about at `hour`, as figures, seen from `cam` by
     /// the player standing at `player`, put in `out`: on the road, or at the other end
     /// if its people are about too (if not, it is beyond sight). Whoever has stopped to
-    /// talk to the player stands where they stopped.
-    pub(super) fn place(&mut self, near: &[Near], stopped: Option<&Stopped>, player: DVec3, cam: DVec3, hour: f32, out: &mut Vec<Figure>) {
+    /// talk to the player stands where they stopped, and let go walks back to where their
+    /// trip has them by `real` (the clock that runs on through a talk), as in their own
+    /// settlement (rejoin.rs).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place(&mut self, near: &[Near], stopped: Option<&Stopped>, player: DVec3, cam: DVec3, hour: f32, real: f32, out: &mut Vec<Figure>) {
         let reach = m(character::SIGHT);
         if self.walks.len() > 256 {
             self.walks.clear();
@@ -510,8 +513,15 @@ impl Trips {
                         (spot.at, spot.facing, Some(spot.task), 0.0, 1.0)
                     }
                 };
-                let (feet, facing, task, into) = match stopped.filter(|s| s.who == who && s.let_go.is_none()) {
-                    Some(s) => (s.at, s.facing, Some(Task::Talk), 1.0),
+                let (feet, facing, task, into) = match stopped.filter(|s| s.who == who) {
+                    Some(s) if s.let_go.is_none() => (s.at, s.facing, Some(Task::Talk), 1.0),
+                    // Let go (#218): the gap back to the road closes as they walk on, rather
+                    // than their being put back on it at once.
+                    Some(s) => {
+                        let (detour, walking) = (s.at - feet, task.is_none());
+                        let k = (real - s.let_go.unwrap_or(real)) / super::rejoin::span(detour, walking);
+                        (feet + super::rejoin::offset(detour, k), super::rejoin::facing(detour, s.facing, facing, walking, k), task, into)
+                    }
                     None => (feet, facing, task, into),
                 };
                 if feet.distance(eye) > if apart { m(super::INDOOR_SIGHT) } else { reach } {

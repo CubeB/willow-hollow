@@ -37,6 +37,10 @@ fn about(c: &Ctx) -> String {
         (_, Trade::None | Trade::Traveller) => "a householder".into(),
         (_, t) => format!("the {}", t.word()),
     };
+    // Away from home on a trip to a neighbour (#217).
+    if let Some(away) = c.away_word() {
+        return format!("{who}, of {}, {away}", c.town.name);
+    }
     match r.from.and_then(|h| c.town.hamlets.get(h)) {
         Some(h) => format!("{who}, of {}, in {} for the market", h.name, c.town.name),
         None => format!("{who}, of {}", c.town.name),

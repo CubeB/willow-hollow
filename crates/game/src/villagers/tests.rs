@@ -1263,7 +1263,7 @@ fn talk_of<'a>(town: &'a Town, plans: &'a [day::Plan], n: usize, day: i64, hour:
     .at;
     let year_days = crate::season::DEFAULT_YEAR_DAYS;
     let date = (day as f32 / year_days).fract();
-    let c = talk::Ctx { town, r, plan, day, hour, date, year: 2, year_days, met, here };
+    let c = talk::Ctx { town, r, plan, day, hour, date, year: 2, year_days, met, here, folk: Default::default() };
     let mut said = vec![(talk::Topic::Doing, c.opening())];
     for (topic, _) in c.topics(n) {
         said.push((topic, c.answer(topic)));

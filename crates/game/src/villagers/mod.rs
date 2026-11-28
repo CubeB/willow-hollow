@@ -536,7 +536,7 @@ impl Villagers {
                 self.seen.push(Figure { who, feet: town.origin + f.0.as_dvec3(), facing: b.facing, task: b.task, stride: f.3, carried: f.4, stool: f.5, inside: f.6, ease: b.ease, apart });
             }
         }
-        self.trips.place(&self.near, self.stopped.as_ref(), player, cam, hour, &mut self.seen);
+        self.trips.place(&self.near, self.stopped.as_ref(), player, cam, hour, real, &mut self.seen);
         self.seen.sort_by(|a, b| a.feet.distance_squared(cam).total_cmp(&b.feet.distance_squared(cam)));
         if rejoined {
             self.stopped = None;
@@ -687,7 +687,7 @@ impl Villagers {
             (None, None) => plan.stays.first()?.spot.at,
         };
         let day = day_number(hour, date, year, self.year_days);
-        Some(talk::Ctx { town: &near.town, r, plan, day, hour, date, year, year_days: self.year_days, met, here })
+        Some(talk::Ctx { town: &near.town, r, plan, day, hour, date, year, year_days: self.year_days, met, here, folk: self.folk(who, hour) })
     }
 
     /// Who is about at `hour`, for the console: the settlement nearest `at`, how many of

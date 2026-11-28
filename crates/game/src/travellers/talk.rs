@@ -183,7 +183,7 @@ impl Traveller {
             Topic::Place => "from",
             Topic::Later => "bound",
             Topic::Way(_) => "road",
-            Topic::Day | Topic::Doing => "news",
+            Topic::Day | Topic::Doing | Topic::News | Topic::Country => "news",
             Topic::Farewell => "farewell",
         })
     }

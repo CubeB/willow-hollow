@@ -18,22 +18,38 @@ Well met, traveller. Welcome to {town}.
 Good {time}. Don't often see a new face in {town}.
 Oh, hello. Mind the lane, it's a bit uneven. Welcome to {town}.
 A good {time} to you, stranger. {town} is glad of the company.
+Hello. You'll be the walker folk were talking about.
+Good {time}. Lost, or just looking about {town}?
+Well, hello. Not many come to {town} by this road.
+Good {time}, and welcome. Mind the hens, they're all fuss.
+Oh! You gave me a start. Good {time} to you.
 
 [open again]
 Back again? Good {time} to you.
 Good {time}! I hoped we'd see you in {town} again.
 Ah, it's you. Good {time}.
 Hello again. You've found your way round {town} by now, I expect.
+You again! Good {time}.
+Good {time}. Still in {town}, then?
+Back, are you? {town} must suit you.
+Hello again. Good {time} for it.
 
 [open often]
 Good {time}, friend. You're nearly one of us now.
 There you are! {town} wouldn't be the same without you wandering about.
 Good {time}. Sit a while, if you've the time.
+Good {time}. I was hoping you'd come by.
+Ah, my friend. Good {time}.
+There you are again. Good {time}.
 
 [open child]
 Hello! Who are you?
 Good {time}! Are you a traveller? Have you been to {neighbour}?
 Hello! I'm not supposed to talk to strangers. But you seem nice.
+Hi! Are you lost?
+Hello! I'm not doing anything. Honest.
+Good {time}! Do you want to see a beetle?
+Hello! Where did you come from?
 
 [remark river]
 The {river} has been kind to us this {season}.
@@ -110,30 +126,47 @@ All of {hamlet} comes in for market day, near enough.
 Just {doing} at {place}. There's a good while in it yet.
 {doing} at {place}, as ever. It's steady work.
 I'm at {place}, {doing}. That's {season} for you: never a spare hour.
+{doing} at {place}. It won't do itself.
+I'm {doing} at {place}, as you see. Nearly done. Well, half done.
+At {place}, {doing}. Same as every {season}.
 
 [doing stall]
 Minding my stall. Trade's been fair, for {season}.
 I've my stall to keep, so I can't stop long. Come back if you think of anything.
+Keeping my stall. Have a look, if you like.
+At my stall, like every market day. It's been busy.
 
 [doing home]
 Just seeing to things at home.
 I'm about the house today, more or less.
 At home, and plenty to be getting on with.
+Seeing to the house. There's always something.
+Home, and a hundred little jobs.
+Just pottering about at home.
 
 [doing about]
 Passing the time at {place}. It's a pleasant spot.
 Only stopping at {place} a while.
 I've come down to {place} for a breath of air.
+Taking the air at {place}. I don't get many quiet moments.
+Nothing much. Just at {place} for a bit.
+Just stopping at {place} a while to catch my breath.
 
 [doing walking]
 I'm on my way to {place}.
 Off to {place}, if I don't stop to talk too long.
 Just walking over to {place}. I meant to be there by now.
+Heading for {place}. I'm late, as usual.
+On my way over to {place}.
+Going to {place}. Walk with me, if you like.
 
 [doing child]
 I'm playing at {place}!
 I came out to {place}. Don't tell anyone.
 Playing! It's much better at {place} than at home.
+Playing at {place}! Do you want to play?
+I'm at {place}. I'm meant to be helping.
+Exploring {place}. It's very important.
 
 [doing child home]
 I'm at home. I'll be out again soon.
@@ -152,6 +185,9 @@ It's the day of rest. I'm taking it slowly.
 I'll be off to {next} {next_part}.
 You'll find me at {next} {next_part}, if you're looking for me.
 Next it's {next}, {next_part}.
+After this it's {next}, {next_part}.
+I'm due at {next} {next_part}.
+{next_part}? {next}, most likely.
 
 [later evening]
 Come evening you'll find me at {evening}.
@@ -160,16 +196,22 @@ I'll be at {evening} this evening. Look in, if you're about.
 [later bed]
 Then home, and an early night.
 And then supper, and bed.
+Then home, a bite to eat, and bed.
+After that, home and my own fireside.
 
 [later done]
 Nothing more for me today but home and bed.
 I'm done for the day, near enough.
 Only home, and bed. It's been a long day.
+Home now, and my feet up.
+That's me done. Home and bed.
 
 [later here]
 I'm here the rest of the day. There's always something wants doing.
 Here till bedtime, near enough.
 No further than {place} today.
+I'll be here till the day's done.
+Right here, the rest of the day.
 
 [place born]
 Born and raised in {town}, and never wanted to be anywhere else.
@@ -245,12 +287,479 @@ Mind how you go.
 Safe walking. I'll be at {next} later, if you need me.
 Good {time} to you, then.
 Go well. And don't be a stranger in {town}.
+Go well, now.
+Take care on the road.
+Good luck to you.
+Mind the weather.
 
 [farewell friend]
 Until next time, friend.
 Off you go, then. {town}'s always glad to see you.
 Mind how you go. I'll be at {next} {next_part}, if you want me.
+See you soon, I hope.
+Look after yourself, friend.
 
 [farewell child]
 Bye!
 Bye! Come back and play!
+Bye bye!
+See you later!
+
+# What they know of their own place and their own life (#218). Each of these is said of
+# something true of them or of the country about them, so that no two people say quite
+# the same thing, and much of it is heard only in their own settlement.
+#
+# The country about, said from where they stand:
+#   {sight}       a named place near: a tor, a river, a lake, a falls, ruins, standing stones
+#   {compass}, {distance}, {walk}   which way it lies, how far as the crow flies, and about
+#                 how long a walk
+#   {ground}      a stretch of country beyond the fields: "the pinewoods", "the moor", "the sea"
+#   {country}     the name of the country the settlement is in
+# Names are said bare, without "the", as some have their own: "Black Tor", "the Grey
+# Stones". And as some are many ("the Grey Stones", "Hald Falls"), there is no "is" or
+# "are" straight after a name.
+
+[sight river]
+{sight} runs {distance} to the {compass}. Good water, and cold even in {season}.
+If you want the river, you'll find {sight} {distance} off to the {compass}.
+You'll hear {sight} before you see it, {distance} to the {compass}.
+There's eel and trout in {sight}, {distance} to the {compass}, if you know where to look.
+Head {compass} and you'll come down to {sight}, {walk}.
+We take the beasts down to {sight} in a dry spell. It's {distance} to the {compass}.
+
+[sight lake]
+Out to the {compass}, {distance} off, there's {sight}. Still as glass on a calm day.
+There's good fishing out on {sight}, {distance} to the {compass}.
+Go {compass} and you'll come to {sight}, {walk}. The geese come down on it in autumn.
+On a clear day you can see the light on {sight}, off to the {compass}.
+{sight}, to the {compass}? {walk}. The water's colder than it looks.
+
+[sight bay]
+The boats put in at {sight}, {distance} to the {compass}.
+You can smell {sight} when the wind's from the {compass}. It's {distance} off.
+Down at {sight}, {walk} to the {compass}, mind the tide on the flats.
+Gulls come in from {sight}, {distance} to the {compass}, when there's weather on the way.
+
+[sight peak]
+On a clear day you can see {sight} off to the {compass}, {distance} away.
+Up on {sight}, to the {compass}, the snow lies till spring most years.
+My father climbed {sight} once. It's {distance} to the {compass}, and steep all the way.
+When there's cloud on {sight}, to the {compass}, we get rain by evening.
+
+[sight tor]
+Up on the high ground {distance} to the {compass} there's {sight}. You can't miss it.
+There's {sight} up to the {compass}, {walk}. The wind fair howls round it.
+Up on {sight}, {distance} to the {compass}, you can see half the country.
+Old folk say giants piled up {sight}. It's {distance} to the {compass}, if you want to judge for yourself.
+The sheep shelter under {sight} in bad weather. It's {walk}, to the {compass}.
+Children are told not to climb {sight}. It's {distance} to the {compass}, and they all climb it.
+
+[sight falls]
+You can hear {sight} on a still evening, {distance} to the {compass}.
+Out at {sight}, {distance} to the {compass}, it's worth the walk. Best after rain.
+Go {compass}, {walk}, and you'll come to {sight}. You'll be wet through from the spray.
+There's a pool below {sight}, {distance} to the {compass}, where the young ones swim in summer.
+
+[sight ruins]
+There's {sight} {distance} to the {compass}. Nobody knows who built it.
+Out at {sight}, off to the {compass}, it was all old when my grandmother was a girl.
+Some go out to {sight} looking for old things. It's {walk}, to the {compass}. They never find much.
+They say there were people at {sight}, {distance} to the {compass}, long before {town}.
+Don't go poking about {sight} after dark. It's {distance} to the {compass}, and the walls are loose.
+Half the stone in {town} came from {sight}, to the {compass}, if you ask me.
+
+[sight stones]
+Out at {sight}, {distance} to the {compass}, nobody's ever counted them the same twice.
+We go out to {sight}, {distance} to the {compass}, at midsummer. Just to look, mostly.
+Out at {sight}, to the {compass}, the stones are older than anything. Older than the river, some say.
+There's {sight} {walk} to the {compass}. The grass grows greener there, I don't know why.
+
+[sight cairn]
+There's {sight} up on the rise to the {compass}, {distance} off. Add a stone if you pass.
+Out at {sight}, {distance} to the {compass}, the old way goes over the hill.
+Walkers put a stone on {sight} for luck. It's {walk}, to the {compass}.
+
+[sight shrine]
+Out at {sight}, {distance} to the {compass}, folk go when they've something to ask.
+There's {sight} {walk} to the {compass}. Leave a flower, if you go.
+My mother walked out to {sight}, to the {compass}, every spring of her life.
+
+[sight lookout]
+From {sight}, {distance} to the {compass}, you can see clear across the country.
+Up at {sight}, {walk} to the {compass}, go on a clear day.
+There's {sight} to the {compass}, {distance} off. They kept watch from it once, long ago.
+
+[sight camp]
+Walkers stop the night at {sight}, {distance} to the {compass}.
+At {sight}, to the {compass}, you can rest your feet. It's {walk}.
+There's {sight} {distance} to the {compass}. Always a bit of a fire going there in season.
+
+[sight arch]
+There's {sight} {distance} to the {compass}. Stone over stone, and nothing to hold it up.
+Out at {sight}, to the {compass}, {walk}, walk under it for luck.
+
+[sight hut]
+There's {sight} out {compass}, {distance} off. Somebody's always stopping in it.
+Out at {sight}, {walk} to the {compass}, you can shelter if the weather turns.
+
+[sight landing]
+The boats come in at {sight}, {distance} to the {compass}.
+Down at {sight}, {walk} to the {compass}, that's where the boats tie up.
+
+[sight water here]
+{sight} runs right by us. We hear it all night long.
+We live right by {sight}. We'd be lost without it.
+We draw from {sight} when the well's low. It's right on our doorstep.
+In {town} the first thing you hear is {sight}, and the last.
+
+[ground woods]
+To the {compass}, {distance} off, there's {ground}. Good timber, and mushrooms in autumn.
+There's {ground} {distance} off to the {compass}. Don't go in too far on your own.
+We get our firewood from {ground}, to the {compass}. It's {distance}.
+Go {compass} {distance} and you're into {ground}. Quiet as anything in there.
+The deer come out of {ground}, to the {compass}, at dusk.
+
+[ground moor]
+Beyond the fields to the {compass} there's {ground}, {distance} off, and nothing on it but sheep and wind.
+Out on {ground}, {distance} to the {compass}, keep to the track if the mist comes down.
+Out on {ground}, to the {compass}, the larks go up all summer.
+
+[ground wet]
+To the {compass}, {distance} off, it's all {ground}. Mind your feet out there.
+There's {ground} {distance} to the {compass}. Good for reeds, and for midges.
+Don't cross {ground} to the {compass} without someone who knows the way.
+
+[ground sea]
+You'll find {ground} {distance} to the {compass}. You can taste the salt when the wind's right.
+We're {distance} from {ground}, to the {compass}. The gulls come in when it's rough.
+Go {compass} {distance} and you'll come to {ground}.
+
+[ground dry]
+To the {compass} there's {ground}, {distance} off. Not a drop of water out there.
+Out to the {compass}, {distance} off, there's {ground}. Nobody goes that way without water.
+
+[country]
+All this country round about is {country}, as far as you can walk in a day.
+We're in {country} here. You'll hear it in how folk talk.
+This is {country}. My grandfather used to say there's nowhere finer.
+
+[child sight]
+I've been to {sight}! It's {distance} that way, to the {compass}.
+Have you seen {sight}? It's to the {compass}. I'm going to go there when I'm bigger.
+My friends say {sight} is haunted. It's to the {compass}, {distance}.
+I ran nearly all the way to {sight} once. It's to the {compass}.
+
+[child ground]
+There's {ground} to the {compass}! I'm not allowed to go there on my own.
+I like {ground}, to the {compass}. We go there sometimes.
+
+[country none]
+There's not much round about but the fields and the lanes, if I'm honest.
+Nothing much to see near by. Folk come for the company, not the views.
+
+[country none child]
+There's the green, and the fields. That's about all.
+
+# Their household, by name (people::household_of): an elder perhaps, their grown child
+# and that one's partner, and the children of those two.
+#   {partner}, {partner_word}       a grown-up's wife or husband
+#   {child}, {child_word}, {child2}, {children}   their children, the first two by name
+#   {elder}, {elder_word}           the elder of the house: to a grown-up their mother,
+#                                   father or in-law, to a child their grandparent
+#   {grown}, {grown_word}, {grandchild}, {grandchild_word}, {grandchildren}   an elder's
+#   {parent}, {parent_word}, {sibling}, {sibling_word}                          a child's
+
+[home family]
+There's {partner} and me, and the children, {child} and {child2}. Never a quiet hour.
+We've {children} young ones under our roof, and {child} is the loudest of them.
+{child} and {child2} keep me on my toes. My {partner_word} {partner} says they take after me.
+My {partner_word} {partner} and I have {children} children. You'll have seen {child} about, I expect.
+{child2} wants to go everywhere {child} goes. They're never apart, those two.
+Feeding {children} children through the {season} is no small thing, I can tell you.
+
+[home child]
+My {partner_word} {partner} and I have just the one, {child}. That's plenty.
+Our {child} is growing like a weed. Nearly up to my shoulder now.
+If you see my {child_word} {child} out on the lanes, send them home for supper.
+{child} has been asking all week about walking over to {neighbour}.
+
+[home couple]
+It's just me and my {partner_word} {partner} in our house. We like it quiet.
+{partner} and I have been together since we were young. Still are.
+My {partner_word} {partner} will be wondering where I've got to.
+There's only {partner} and me at home, and that's plenty of noise some days.
+
+[home alone]
+I keep house on my own. Suits me.
+It's just me at home. I like my own company, most days.
+I live on my own, but there's always a neighbour at the door in {town}.
+
+[home elder]
+My {elder_word} {elder} lives with us. Sharp as a tack still.
+{elder} lives with us, my {elder_word}. Knows more about {town} than anyone.
+Ask my {elder_word} {elder} about the old days, if you've a while to spare.
+
+[home grandchildren]
+I've {grandchildren} grandchildren under my roof, and {grandchild} is the sharpest of them.
+My {grandchild_word} {grandchild} reads to me of an evening. Well, tries to.
+My {grown_word} {grown} works too hard. I say so every day.
+{grandchild} wants to hear the old stories every night. I've told them all twice over.
+
+[home grown]
+I live with my {grown_word} {grown} now. My knees are glad of the help.
+{grown} looks after me, though I'd never say I need it.
+
+[home elder alone]
+I've the house to myself these days. The neighbours look in.
+I've outlived most of my friends in {town}. The young ones keep me company now.
+
+[home sibling]
+My {sibling_word} {sibling} is always following me about. It's so annoying.
+Have you met {sibling}? That's my {sibling_word}. I'm older.
+{sibling} took my stick yesterday. Don't tell {sibling} I said so.
+
+[home parent]
+My {parent_word} is {parent}. Do you know {parent}?
+{parent} says I've to be home before dark.
+
+[home grandparent]
+My {elder_word} {elder} tells the best stories. Better than anyone's.
+{elder} lives with us. That's my {elder_word}. Very old. Very, very old.
+
+# Their work (people::Trade), with the slots of the household and the place.
+
+[trade woodcutter]
+I'm a woodcutter. There's always timber wanted in {town}, {season} or no.
+Felling's hard on the arms, but I'd not swap it. You get to know every tree for miles.
+The best wood comes down in winter, when the sap's low.
+
+[trade forager]
+I forage. Herbs, roots, berries, whatever the {season} gives. I know where it all grows.
+There's more to eat round {town} than folk think, if you know where to look.
+I dry most of what I gather. You'll smell the house before you see it.
+
+[trade fisher]
+I fish. Up before anyone, and back with whatever the water gives.
+The fish run differently every {season}. That's the trick of it.
+My hands smell of fish whatever I do. {partner} has stopped complaining about it.
+
+[trade hunter]
+I hunt, mostly. Hares and fowl, and deer when I'm lucky.
+A hunter has to know the country. I could walk it blind.
+I'm out on the hills more than I'm home. {town} takes all I bring back.
+
+[trade smith]
+I keep the forge. Every hinge and hook in {town} has been through my hands.
+Hot work in {season}. But there's nobody else here can mend a plough.
+If it's iron and it's broken, bring it to me.
+
+[trade weaver]
+I weave baskets, mostly, and mats. There's not a house in {town} without one of mine.
+Willow and reed, that's my trade. My fingers know it better than I do.
+A good basket will outlast the one who carries it.
+
+[trade beekeeper]
+I keep the bees. The honey's good this {season}, but they're cross about something.
+Mind the hives if you go round the back. They don't know you yet.
+Bees are like folk. Treat them well and they'll treat you well.
+
+[trade farmer]
+I farm the land outside {town}. It's {season}, so there's always something wants doing.
+I've worked the same fields since I was a child. They know me by now.
+The ground's been good to us. Can't complain. Well, I can, but I won't.
+
+[trade herder]
+I keep the flock. Out with them all day, and home with them at dusk.
+The beasts know my voice better than my own family does.
+Lost two lambs last year. Still think about them.
+
+[trade mason]
+I work the stone. Half the walls in {town} I've set, or my father did.
+Stone's honest. It does what you ask of it, if you ask it right.
+I'm out at the quarry most days. Dust in everything, even my supper.
+
+[trade innkeeper]
+I keep the tavern. Come by in the evening. There's always a fire and a bench.
+Everyone in {town} passes through my door, sooner or later.
+I hear all the news in {town}, and keep most of it to myself.
+
+[trade merchant]
+I trade in whatever folk want. Bring me something good and we'll talk.
+I do a bit of trading on market days. Nothing sold for coin, mind. A thing for a thing.
+There's always someone in {town} wanting what someone else has got.
+
+# Their kin and friends in the settlements near (#217), by name: the same tie from both
+# sides, so the one in the other place speaks of them too.
+#   {kin}, {kin_full}   the other one's given name, and their whole name
+#   {kin_town}          where they live
+#   {kin_walk}          how far a walk it is to there
+
+[tie kin]
+My cousin {kin} lives over in {kin_town}. {kin_walk}, but we see each other when we can.
+I've family in {kin_town}. My cousin {kin_full}. Say hello if you pass that way.
+My cousin {kin} went to live in {kin_town}. We grew up in each other's kitchens.
+If you're walking to {kin_town}, look in on my cousin {kin}. It's {kin_walk}.
+I must get over to {kin_town} to see {kin} soon. It's {kin_walk}, and the days go by.
+My cousin {kin} in {kin_town} sends word now and then. All well, last I heard.
+
+[tie friend]
+My old friend {kin} lives in {kin_town}. We were thick as thieves once.
+I've a friend in {kin_town}, {kin_full}. Say I asked after them, if you see them.
+{kin} in {kin_town} is the best friend I have. It's {kin_walk}, worth every step.
+I walk over to {kin_town} to see {kin} when I can. {kin_walk}, and the same back.
+If you meet {kin_full} in {kin_town}, say they still owe me a supper.
+
+# What is pinned on the tavern's board this week (notices.rs): someone's own request, or
+# a neighbour's.
+#   {asker}       the given name of whoever pinned it up
+#   {what}, {count}   what is wanted and how many; {near} where something lost was last
+#   {relation}, {to}  whom something is to be carried to, and where
+
+[board mine gather]
+I've put a note up on the board. I'm after {count} {what}, if you come across any.
+If you've a mind to help, I'm wanting {count} {what}. It's up on the board.
+
+[board gather]
+{asker} is after {count} {what}. It's on the board, if you want something to do.
+Have you seen the board? {asker} wants {count} {what}.
+
+[board mine lost]
+I've lost {what}. Last seen toward {near}. I've put it on the board.
+You've not seen {what} about, have you? Last I knew it was making toward {near}. It's on the board.
+
+[board lost]
+{asker} has lost {what}, out toward {near}. There's a note up on the board.
+Poor {asker}. Lost {what}, somewhere toward {near}.
+
+[board mine carry]
+I've {what} that wants taking to my {relation} in {to}. It's up on the board, if you're going that way.
+If you walk to {to}, I've {what} for my {relation} there. Ask me, or see the board.
+
+[board carry]
+{asker} has {what} to go to {to}. If you're going that way, see the board.
+There's a note on the board from {asker}. Something to go to {to}.
+
+# The markets of the neighbours their people walk to (#217).
+#   {there}, {there_in}, {there_walk}   the settlement, when its next market is
+#                                       ("tomorrow", "in three days"), and how far a walk
+
+[market there]
+{there} has a market {there_in}. It's {there_walk}, but worth it for the cloth.
+Some of us will walk over to {there} for their market {there_in}.
+If you want a bigger market, {there} has one {there_in}. {there_walk}.
+The market at {there} is {there_in}. We take our eggs over there.
+
+# Someone in from another settlement today (#217).
+#   {guest}, {guest_full}, {guest_from}   their given name, their whole name, and where
+#                 from; {guest_tie} what they are to the one they have come to see
+#   {guest_night} "They're stopping the night.", for one who stays over
+
+[guest mine]
+My {guest_tie} {guest} is here from {guest_from} today. {guest_night}
+We've {guest} in from {guest_from}, my {guest_tie}. I'd best not keep them waiting long.
+{guest} walked all the way from {guest_from} to see me. {guest_night}
+My {guest_tie} {guest} is in from {guest_from}. It's been too long.
+
+[guest market]
+There's folk in from {guest_from} for the market. {guest_full}, for one.
+I saw {guest_full} from {guest_from} at the stalls. They come over for our market.
+
+[guest other]
+{guest_full} is in from {guest_from} today, visiting.
+There's someone in from {guest_from}, {guest_full}. Seeing their {guest_tie}, I think.
+
+# A trip of their own today, not yet set off on, or back from (#217).
+#   {to}, {host}, {host_tie}   where to, and whom they go to see and what they are to them
+#   {back_part}   the part of the day they are back
+
+[trip later see]
+I'm walking over to {to} today, to see my {host_tie} {host}.
+Later on I'm off to {to}. My {host_tie} {host} is expecting me.
+I'll be away to {to} soon, to see {host}. It's been an age.
+
+[trip later market]
+I'm off to the market at {to} today, with what we can spare.
+I'll be walking to {to} for their market soon. Can't stop long.
+
+[trip later errand]
+I've an errand to run over in {to} today.
+I'm off to {to} on an errand before long. Somebody's always wanting something taken over.
+
+[trip back]
+I've not long been back from {to}. My feet know it.
+I walked over to {to} and back today. I'll sleep well.
+
+# Someone away from home on a trip (#217), met on the road or in the place they went to.
+#   {town}     where they are from;  {to}  where they are bound or visiting
+#   {host}, {host_tie}   whom they have come to see, and what they are to them
+#   {left_walk}  how far a walk they still have, on the road
+
+[open abroad]
+Good {time} to you. Not from round here myself. I'm from {town}.
+Hello there. I'm from {town}, if you're wondering.
+Good {time}. Out on the road, are you? Me too.
+Well met, stranger. Fine {season} for walking.
+
+[abroad going kin]
+I'm off to {to} to see family. {left_walk} on yet.
+I'm on my way to {to}, to see my {host_tie} {host}. {left_walk} on, I'd say.
+Off to {to}, to my {host_tie} {host}'s. Still {left_walk} to go.
+I'm walking over to {to} to see my {host_tie} {host}. It's {left_walk} yet.
+
+[abroad going friend]
+Off to {to} to see an old friend. Still {left_walk} to go.
+I'm off to {to} to see my {host_tie} {host}. {left_walk} more, near enough.
+I'm going over to {to}. My {host_tie} {host} lives there. Still {left_walk} to go.
+
+[abroad going market]
+I'm bound for the market at {to}, with what we can spare. {left_walk} on yet.
+Off to market in {to}. If I'm late, all the good things will be gone. {left_walk} to go.
+
+[abroad going errand]
+I've an errand in {to}. {left_walk} on, near enough.
+Taking something over to {to} for somebody. Still {left_walk} to go.
+
+[abroad there kin]
+I'm over from {town}, seeing family.
+I'm in from {town}, visiting my {host_tie} {host}.
+I've walked over from {town} to see my {host_tie} {host}. Not changed a bit.
+
+[abroad there friend]
+I'm over from {town}, seeing an old friend.
+I'm here from {town} to see my {host_tie} {host}. We've a lot to catch up on.
+I'm visiting from {town}. My {host_tie} {host} lives here.
+
+[abroad there market]
+I've come over from {town} for the market. Better stalls than ours, I'll grant.
+In from {town} for the market. I've done well, too.
+
+[abroad there errand]
+I'm here from {town} on an errand. Nearly done, and then the long walk home.
+Just in from {town} on an errand. Nobody else would go, so here I am.
+
+[abroad home]
+I'm on my way home to {town}. {left_walk} yet, and I'll be glad of my own bed.
+Walking back to {town} from {to}. Still {left_walk} to go.
+Going home to {town}. {to} was good, but there's nowhere like home.
+
+[abroad later day]
+I'll be home in {town} before dark, if my feet hold out.
+I mean to be back in {town} {back_part}. It's a long road.
+
+[abroad later night]
+I'm stopping the night in {to}, and walking home to {town} tomorrow.
+Too far to go there and back in a day. I'll stay the night in {to} and be home tomorrow.
+
+[abroad later home]
+Home to {town}, and my own bed, and not another step.
+Back in {town} {back_part}, if the road's kind.
+
+# Asked for news.
+
+[news none]
+Nothing much happens in {town}, and that's how we like it.
+No news I know of. It's been a quiet {season}.
+
+[news child]
+Nothing ever happens here. Except when it does.
+I found a frog yesterday. That's my news.
