@@ -370,6 +370,8 @@ pub struct Town {
     pub quarries: Vec<super::notices::Pit>,
     /// What nobody steps aside onto as they pass each other (#206, avoid.rs).
     pub ground: super::avoid::Ground,
+    /// The roads to its neighbours and its people's kin and friends there (#217).
+    pub abroad: super::trips::Abroad,
 }
 
 /// A yard's hens (#206), and who feeds them of a morning, where.
@@ -997,6 +999,7 @@ impl Town {
             hamlets: out.hamlets,
             quarries: Vec::new(),
             ground: super::avoid::Ground::default(),
+            abroad: Default::default(),
         };
         town.extent = town.places.iter().map(|p| flat(p.at).distance(flat(centre))).fold(town.radius, f32::max);
         town.tavern = (0..town.plots.len()).find(|&i| town.plots[i].purpose == Purpose::Tavern && door_of[i].is_some());
@@ -1027,6 +1030,7 @@ impl Town {
         town.keepers();
         town.feeders(c, world_seed);
         town.visitors(s, tongue);
+        town.abroad = super::trips::Abroad::of(c, k, lives);
         // What nobody steps aside onto as they pass each other (#206): what stands about
         // it, and the water and the banks beside its lanes and the paths to its places.
         let mut ways: Vec<Vec<Vec2>> = layout.lanes.clone();

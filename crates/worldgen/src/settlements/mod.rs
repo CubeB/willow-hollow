@@ -17,6 +17,8 @@ pub mod travel;
 pub mod calendar;
 pub mod years;
 pub mod logging;
+// Villagers going to their neighbours, and their kin and friends there (#217).
+pub mod visits;
 
 use glam::Vec2;
 

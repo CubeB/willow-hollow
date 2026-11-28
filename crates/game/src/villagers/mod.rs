@@ -27,6 +27,8 @@ pub mod notices;
 pub mod rejoin;
 pub mod talk;
 pub mod town;
+// Walking to the neighbours and back, and kin and friends there (#217).
+pub mod trips;
 #[cfg(test)]
 mod tests;
 
@@ -225,6 +227,8 @@ pub struct Villagers {
     scratch: avoid::Scratch,
     /// How the hems of those drawn whole lag their turning (#214).
     hems: motion::Hems,
+    /// Those away on the roads to their neighbours (#217).
+    trips: trips::Trips,
 }
 
 impl Default for Villagers {
@@ -291,6 +295,7 @@ impl Villagers {
             placed: Vec::new(),
             scratch: avoid::Scratch::default(),
             hems: motion::Hems::default(),
+            trips: trips::Trips::default(),
         }
     }
 
@@ -366,7 +371,9 @@ impl Villagers {
         self.timer -= dt;
         if self.timer <= 0.0 {
             self.timer = EVERY;
-            for (cell, k, c) in wanted(world, at, false) {
+            // And those whose people walk the roads near (#217).
+            let walkers = self.trips.wanted(world, at, today, false);
+            for (cell, k, c) in wanted(world, at, false).into_iter().chain(walkers) {
                 if self.asked.contains(&(cell, k)) || self.have(cell, k) {
                     continue;
                 }
@@ -383,10 +390,11 @@ impl Villagers {
                     log::warn!("could not start a thread to make a settlement's people");
                 }
             }
+            let trips = &self.trips;
             self.near.retain(|n| {
                 let t = &n.town;
                 let d = (at - t.origin).as_vec3();
-                flat(d).distance(flat(t.centre)) < t.extent + m(GO)
+                flat(d).distance(flat(t.centre)) < t.extent + m(GO) || trips.keeps(t.cell, t.k)
             });
         }
         for n in &mut self.near {
@@ -404,7 +412,8 @@ impl Villagers {
         let today = day_number(hour, date, year, year_days);
         (self.date, self.year_days) = (date, year_days);
         self.epoch = world.epoch();
-        for (cell, k, c) in wanted(world, at, true) {
+        let walkers = self.trips.wanted(world, at, today, true);
+        for (cell, k, c) in wanted(world, at, true).into_iter().chain(walkers) {
             if self.have(cell, k) {
                 continue;
             }
@@ -448,6 +457,11 @@ impl Villagers {
             let mut talking = None;
             for r in &town.residents {
                 let who = Who { cell: town.cell, k: town.k, n: r.n, id: r.id };
+                // Away on the road to a neighbour, or there (#217): trips.rs has them.
+                if trips::away_now(&near.plans[r.n], hour) {
+                    placed.push(None);
+                    continue;
+                }
                 let mut f = figure(town, &near.plans[r.n], r, hour, eye, &mut near.routes);
                 if let (Some(s), Some((f, state))) = (self.stopped.as_mut().filter(|s| s.who == who), f.as_mut()) {
                     // What their day has them at, before they are held or walked back from
@@ -522,6 +536,7 @@ impl Villagers {
                 self.seen.push(Figure { who, feet: town.origin + f.0.as_dvec3(), facing: b.facing, task: b.task, stride: f.3, carried: f.4, stool: f.5, inside: f.6, ease: b.ease, apart });
             }
         }
+        self.trips.place(&self.near, self.stopped.as_ref(), player, cam, hour, &mut self.seen);
         self.seen.sort_by(|a, b| a.feet.distance_squared(cam).total_cmp(&b.feet.distance_squared(cam)));
         if rejoined {
             self.stopped = None;
@@ -698,6 +713,7 @@ impl Villagers {
                 Now::At(i) => {
                     let s = &plan.stays[i];
                     match (s.spot.task, s.spot.inside) {
+                        (_, Some(town::AWAY)) if plan.trip.is_some() => format!("gone {} to {}", plan.trip.as_ref().map_or("", |g| g.why.word()), plan.trip.as_ref().map_or("", |g| g.town.as_str())),
                         (_, Some(town::AWAY)) => "away in the hamlets".into(),
                         (Task::Lie, _) => "in bed".into(),
                         (_, Some(b)) if Some(b) == town.tavern && r.home != b => "at the tavern".into(),

@@ -48,6 +48,9 @@ pub struct Stay {
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
     pub stays: Vec<Stay>,
+    /// A trip to a neighbouring settlement today (#217): while it has them away, their
+    /// one stay is on the green, out of sight (`town::AWAY`), and trips.rs draws them.
+    pub trip: Option<super::trips::Going>,
 }
 
 /// Where someone is in their day.
@@ -113,7 +116,10 @@ struct Taken {
 pub fn plans(town: &Town, day: i64, year_days: f32) -> Vec<Plan> {
     let mut taken = Taken { wells: vec![0; town.wells.len()], stalls: vec![0; town.stalls.len()], ..Default::default() };
     let date = (day as f64 / year_days.max(1.0) as f64).rem_euclid(1.0) as f32;
-    town.residents.iter().map(|r| plan(town, r, day, date, &mut taken)).collect()
+    let mut plans: Vec<Plan> = town.residents.iter().map(|r| plan(town, r, day, date, &mut taken)).collect();
+    // Some go to a neighbour for the day (#217).
+    super::trips::away(town, day, date, &mut plans);
+    plans
 }
 
 /// When the sun sets on `date` (0 to 1 from the spring equinox), as `env.rs` has it
@@ -756,5 +762,5 @@ fn resolve(town: &Town, w: &[Want]) -> Plan {
         stays[i - 1].leave = leave;
         stays.push(Stay { place: x.place, spot: x.spot, arrive: leave + walk, leave: 24.0 });
     }
-    Plan { stays }
+    Plan { stays, trip: None }
 }

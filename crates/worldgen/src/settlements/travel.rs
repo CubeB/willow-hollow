@@ -637,6 +637,47 @@ impl Graph {
     }
 }
 
+/// The trails as a graph between the settlements, for anyone else who walks from one to
+/// another along them as the settlers do: the villagers going to see their neighbours
+/// (#217, `super::visits`).
+pub struct Ways(Graph);
+
+impl Ways {
+    pub fn of(net: &Network) -> Self {
+        Ways(Graph::of(net))
+    }
+
+    /// The way along the trails from settlement `a` to each other settlement no further
+    /// than `longest` by them, nearest first.
+    pub fn from(&self, net: &Network, a: usize, longest: f32) -> Vec<(usize, Way)> {
+        let g = &self.0;
+        let Some(&start) = g.town.get(a) else { return Vec::new() };
+        let (dist, by) = g.reach(start);
+        let mut near: Vec<(usize, f32)> = (0..g.town.len()).filter(|&b| b != a).map(|b| (b, dist[g.town[b] as usize])).filter(|(_, d)| d.is_finite() && *d <= longest).collect();
+        near.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.cmp(&y.0)));
+        near.into_iter().map(|(b, _)| (b, g.way(net, &by, start, g.town[b]))).collect()
+    }
+}
+
+/// The ground underfoot along `way` from `s0` to `s1` along it, a point every 4 m on the
+/// top of the trail as the settlers walk it, `or` the height where no trail is found, and
+/// how far along it each point is.
+pub fn trodden(net: &Network, way: &Way, s0: f32, s1: f32, or: f32) -> (Vec<Vec3>, Vec<f32>) {
+    let mut pts = Vec::new();
+    let mut s = s0;
+    loop {
+        let (p, _, _) = way.at(s);
+        pts.push(Vec3::new(p.x, feet_on_trail(net, p).unwrap_or(f32::NAN), p.y));
+        if s >= s1 {
+            break;
+        }
+        s = (s + m(4.0)).min(s1);
+    }
+    fill_heights(&mut pts, or);
+    let along = measure(&pts);
+    (pts, along)
+}
+
 impl Travel {
     /// What the travellers of continent `c` go by: its roads and long stretches, from its
     /// trails. `world_seed` is the world's, for reading the ground the way it is grown.

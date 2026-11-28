@@ -23,9 +23,9 @@ use super::{
 };
 use crate::{character::Look, journal::Journal};
 
-const SEED: u32 = 3;
+pub(super) const SEED: u32 = 3;
 
-fn continent() -> &'static Arc<Continent> {
+pub(super) fn continent() -> &'static Arc<Continent> {
     static C: OnceLock<Arc<Continent>> = OnceLock::new();
     C.get_or_init(|| GameWorld::with_config(SEED, SimConfig { size: 256 }).continent(0, 0))
 }
@@ -153,7 +153,8 @@ fn at_night_everyone_is_indoors() {
                             assert_eq!(s.spot.task, Task::Lie, "{} ({:?}) at {hour} on day {day}: {:?}", r.person.name, r.role, s);
                             // Abed at home, or under the lean-to of a camp too far out to
                             // come home from each day (#64).
-                            if !(town.stays_out(r) && town.places[s.place].what == town::Where::Camp) {
+                            // Or away for the night at a neighbour's (#217).
+                            if !(town.stays_out(r) && town.places[s.place].what == town::Where::Camp) && !(plan.trip.is_some() && s.spot.inside == Some(town::AWAY)) {
                                 assert_eq!(s.spot.inside, Some(r.home));
                             }
                         }
