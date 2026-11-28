@@ -477,32 +477,41 @@ pub fn plan(seed: u32, c: &Continent, gx: i32, gz: i32) -> Tor {
         Class::Tor => (rng.int(1, 3), m(rng.range(3.0, 6.0))),
         Class::Outcrop => (rng.int(1, 2), m(rng.range(0.9, 2.4))),
     };
-    // The piles in a line along the ridge, the tallest on the summit, with grassy gaps
-    // between them, one now and then wide enough to walk through.
+    // The piles in a rough line along the ridge, the tallest on the summit, with grassy
+    // gaps between them, one now and then wide enough to walk through. Which end each of
+    // the others goes to is the dice's, so the line runs on further one way than the
+    // other and is never the same each side of the summit pile (#213), and the line
+    // wanders off the ridge's straight a little from pile to pile.
     let axis = vec2(ridge.cos(), ridge.sin());
     let side = vec2(-axis.y, axis.x);
     let mut along = [0.0f32; 2];
+    let favoured = rng.int(0, 1) as usize;
     for k in 0..piles {
-        let h = if k == 0 { height } else { height * rng.range(0.35, 0.8) };
-        let a = h * rng.range(0.45, 0.7) + m(rng.range(2.0, 4.0));
-        let b = a * rng.range(0.6, 0.9);
+        let h = if k == 0 { height } else { height * rng.range(0.3, 0.8) };
+        let a = h * rng.range(0.45, 0.75) + m(rng.range(1.6, 4.4));
+        let b = a * rng.range(0.5, 0.9);
         let centre = if k == 0 {
             Vec2::ZERO
         } else {
-            let end = (k % 2) as usize;
+            let end = if rng.unit() < 0.7 { favoured } else { 1 - favoured };
             let dir = if end == 0 { 1.0 } else { -1.0 };
-            let gap = m(rng.range(1.6, 4.5));
+            let gap = m(rng.range(1.2, 5.5));
             let at = along[end] + gap + a * 0.9;
             along[end] = at + a * 0.9;
-            axis * at * dir + side * rng.range(-1.0, 1.0) * a * 0.4
+            let bend = Vec2::from_angle(rng.range(-0.3, 0.3));
+            let way = vec2(axis.x * bend.x - axis.y * bend.y, axis.x * bend.y + axis.y * bend.x);
+            way * at * dir + side * rng.range(-1.0, 1.0) * a * 0.6
         };
         if k == 0 {
-            along = [a * 0.9, a * 0.9];
+            // The summit pile stands off the middle of its own ground, more of it one way.
+            along = [a * rng.range(0.6, 1.2), a * rng.range(0.6, 1.2)];
         }
         if centre.length() > (REACH - 24) as f32 {
             break;
         }
-        pile(&mut tor, &mut rng, &ground, centre, a, b, h, joints, k == 0 && site.class != Class::Outcrop);
+        // Each pile's joints turn a little from the region's, as the granite was set.
+        let yaw = joints + rng.range(-0.2, 0.2);
+        pile(&mut tor, &mut rng, &ground, centre, a, b, h, yaw, k == 0 && site.class != Class::Outcrop);
     }
     clitter(&mut tor, &mut rng, &ground, site.class, downhill);
     super::moorstones::lay_out(seed, c, gx, gz, tor)
@@ -565,6 +574,14 @@ fn pile(tor: &mut Tor, rng: &mut Rng, ground: &impl Fn(i32, i32) -> Column, cent
     let mut y = base;
     let (mut du, mut dv) = (0.0f32, 0.0f32);
     let narrow = rng.range(0.35, 0.65);
+    // A stack is not a stepped pyramid (#213): each of its four faces weathered back at
+    // its own pace, one sheer and another stepping in layer by layer, so the stack leans
+    // and its top stands off its middle; and the frost has taken off one corner of it,
+    // all the way down, on a slant.
+    let retreat = [0; 4].map(|_| rng.range(0.3, 1.7));
+    let lean = vec2(rng.range(-1.0, 1.0) * a, rng.range(-1.0, 1.0) * b) * 0.12;
+    let corner = Vec2::from_angle(rng.range(0.0, TAU));
+    let cut = rng.range(0.55, 1.1);
     let mut below: Vec<(f32, f32, f32, f32)> = Vec::new();
     let mut layer = 0;
     while y < summit - 1.5 {
@@ -577,10 +594,14 @@ fn pile(tor: &mut Tor, rng: &mut Rng, ground: &impl Fn(i32, i32) -> Column, cent
         let mid = y + thick * 0.5;
         let f = ((mid - base) / (summit - base)).clamp(0.0, 1.0);
         // Each layer narrower than the last, and set a little off it, more so near the top.
-        let shrink = 1.0 - (1.0 - narrow) * f.powf(1.3);
-        let (la, lb) = (a * shrink * rng.range(0.92, 1.06), b * shrink * rng.range(0.9, 1.08));
+        let step = (1.0 - narrow) * f.powf(1.3);
+        let face = |k: usize| (1.0 - step * retreat[k]).max(0.25);
+        let (wa, wb) = (rng.range(0.92, 1.06), rng.range(0.9, 1.08));
         du = (du + rng.range(-1.0, 1.0) * (0.3 + f * 1.0)).clamp(-a * 0.2, a * 0.2);
         dv = (dv + rng.range(-1.0, 1.0) * (0.3 + f * 0.8)).clamp(-b * 0.2, b * 0.2);
+        let (cu, cv) = (du + lean.x * f, dv + lean.y * f);
+        let (u_lo, u_hi) = (cu - a * face(0) * wa, cu + a * face(1) * wa);
+        let (v_lo, v_hi) = (cv - b * face(2) * wb, cv + b * face(3) * wb);
         // Where along each axis the layer's joints fall: a joint may be tight in one layer
         // and open in the next, and is nudged a voxel or so from layer to layer.
         let spans = |cuts: &[f32], lo: f32, hi: f32, rng: &mut Rng, open: f32| {
@@ -597,14 +618,18 @@ fn pile(tor: &mut Tor, rng: &mut Rng, ground: &impl Fn(i32, i32) -> Column, cent
             out
         };
         let open = 0.35 + 0.45 * f;
-        let us = spans(&ucuts, du - la, du + la, rng, open);
-        let vs = spans(&vcuts, dv - lb, dv + lb, rng, open * 0.8);
+        let us = spans(&ucuts, u_lo, u_hi, rng, open);
+        let vs = spans(&vcuts, v_lo, v_hi, rng, open * 0.8);
         let mut this: Vec<(f32, f32, f32, f32)> = Vec::new();
         let last = summit - (y + thick) < 0.5;
         for &(u0, u1) in &us {
             for &(v0, v1) in &vs {
                 let (uc, vc) = ((u0 + u1) * 0.5, (v0 + v1) * 0.5);
-                let outer = u0 <= du - la + 0.1 || u1 >= du + la - 0.1 || v0 <= dv - lb + 0.1 || v1 >= dv + lb - 0.1;
+                // The corner the frost took, more of it the higher up.
+                if vec2(uc / a, vc / b).dot(corner) > cut - 0.35 * f {
+                    continue;
+                }
+                let outer = u0 <= u_lo + 0.1 || u1 >= u_hi - 0.1 || v0 <= v_lo + 0.1 || v1 >= v_hi - 0.1;
                 // High up the frost has taken some of the outer blocks.
                 if layer > 0 && outer && f > 0.4 && rng.unit() < 0.22 * f {
                     continue;
