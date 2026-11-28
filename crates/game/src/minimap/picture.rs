@@ -48,7 +48,20 @@ pub fn flat(world: &GameWorld, c: &Continent) -> Vec<u8> {
 fn paint(world: &GameWorld, c: &Continent, shaded: bool) -> Vec<u8> {
     let n = TEX;
     let size = c.size;
-    let land = farview::map_land(world, c);
+    let mut land = farview::map_land(world, c);
+    // The paddies as fields of rice, not as the blue-grey of water with the sky in it that
+    // the far view gives them, which read on the map as ponds (#213).
+    if !c.land.farms.is_empty() {
+        let cs = c.cell_size();
+        for (i, color) in land.iter_mut().enumerate() {
+            let centre = ((i % size) as f32 + 0.5, (i / size) as f32 + 0.5);
+            if let Some((Some(soil), _, managed)) = worldgen::settlements::farmland::far_cell(c, (centre.0 * cs) as i32, (centre.1 * cs) as i32, world.now())
+                && soil == mat::PADDY_FAR
+            {
+                *color = mix(*color, super::relief::PADDY, smoothstep(0.1, 0.45, managed) * 0.9);
+            }
+        }
+    }
     let water = world.materials().get(mat::WATER).color.map(f32::from);
     // The lakes a little lighter than the far view has them, so they read on the map.
     let lake = mix(water, [150.0, 190.0, 210.0], 0.2);

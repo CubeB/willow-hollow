@@ -82,6 +82,9 @@ const TRUNK: [u8; 3] = [92, 70, 50];
 /// it is its own colour.
 const SHALLOWS: [f32; 3] = [150.0, 204.0, 208.0];
 const DEEP: f32 = worldgen::scale::m(3.0);
+/// A paddy as the map shows it (#213): the green of the rice standing in it, darkened by
+/// the mud and the water between the rows, so it reads as a field and not as a pond.
+pub const PADDY: [f32; 3] = [112.0, 142.0, 78.0];
 /// The widest columns that buildings, bridges and tors stand on as models of themselves,
 /// and the widest that the small things beside the trails do (lanterns, benches,
 /// milestones).
@@ -359,7 +362,13 @@ pub fn build(world: &GameWorld, req: &Request) -> Relief {
                         }
                         let col = sampler.column(wx - ox, wz - oz);
                         let flooded = col.water.filter(|&w| col.ground < (w - 1) as f32);
-                        let cell = if let Some(w) = flooded {
+                        // A paddy's few inches of water are a field's, not a pond's: the
+                        // map drew every paddy as open water, speckled with its bunds.
+                        let paddy = worldgen::settlements::farmland::paddy::flooded(&col) && !worldgen::settlements::farmland::ditch::ditched(&col);
+                        let cell = if paddy {
+                            let level = flooded.map_or(col.ground, |w| (w - 1) as f32);
+                            Cell { top: block(level), color: snowed(req.season.as_ref(), PADDY, col.biome, col.ground), water: false, tree: None }
+                        } else if let Some(w) = flooded {
                             // Pale over the shallows, where the bed shows through, and
                             // the water's own blue where it is deep.
                             let level = (w - 1) as f32;
