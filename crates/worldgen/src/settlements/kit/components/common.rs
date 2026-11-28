@@ -230,7 +230,7 @@ pub(super) fn banner(cx: &mut Cx) -> Option<()> {
     let colour: Voxel = cx.cloth();
     cx.part(pole_lo, pole_hi, cx.pal().wood);
     cx.part(IVec3::new(9, 1, 1), IVec3::new(10, 3, 3), cx.pal().accent);
-    // Stiff, in rows that step out a little in the wind (#203); let go, each pair of
+    // Stiff, leaning out a little in the wind as one piece (#203, #215); let go, each pair of
     // cells of it has frayed short.
     let frayed: Vec<i32> = (0..3).map(|_| if cx.decayed() { cx.rng.int(0, 8) } else { 0 }).collect();
     cx.hanging(IVec3::new(2, 1, 1), 6, long, false, |a, d| (d < long - frayed[a as usize / 2]).then_some(colour));

@@ -147,8 +147,8 @@ fn bark_of(v: Voxel) -> Option<Bark> {
     })
 }
 
-/// Tree wood: what bark and limb twigs grow on.
-pub(super) fn is_wood(v: Voxel) -> bool {
+/// Tree wood: what bark and limb twigs grow on, on a tree (see [`Grove::built`]).
+pub fn is_wood(v: Voxel) -> bool {
     bark_of(v).is_some() || matches!(v, mat::BARK_BAOBAB | mat::BARK_HOLLY)
 }
 
@@ -289,6 +289,10 @@ pub struct Grove<'a> {
     pub seed: u32,
     /// Air voxels already holding plants, climbers or moss.
     pub taken: &'a HashSet<IVec3>,
+    /// Voxels of tree wood that people built with, not trees: the timbers of a bridge
+    /// are cut from the trees about and are the same stuff as their limbs, but no twig
+    /// sprouts from a rail, nor bark grows over a post.
+    pub built: &'a HashSet<IVec3>,
 }
 
 impl Grove<'_> {
@@ -315,11 +319,11 @@ pub fn grow(voxels: &ColumnVoxels, mats: &Materials, grove: &Grove, out: &mut Ve
     // Bark on lower trunks, twigs on limbs.
     let (mut bark, mut limb_twigs) = (Vec::new(), Vec::new());
     for_each_site(voxels, mats, is_wood, |site| {
-        if grove.taken.contains(&site.air) {
+        let host = site.air + site.toward.step();
+        if grove.taken.contains(&site.air) || grove.built.contains(&host) {
             return;
         }
         let h = grove.above_ground(site.air);
-        let host = site.air + site.toward.step();
         if site.toward.is_side() && is_trunk(voxels, host, site.host) {
             let Some(relief) = bark_of(site.host) else { return };
             // A ragged top, so the relief does not stop in a level line.
@@ -715,11 +719,16 @@ mod tests {
     }
 
     fn grown(origin: i32, bark: Voxel, leaves: Voxel, seed: u32) -> Vec<PlantBox> {
+        grown_built(origin, bark, leaves, seed, &HashSet::new())
+    }
+
+    /// As [`grown`], with the wood at `built` taken for timber people built with.
+    fn grown_built(origin: i32, bark: Voxel, leaves: Voxel, seed: u32, built: &HashSet<IVec3>) -> Vec<PlantBox> {
         let chunks = scene(origin, bark, leaves);
         let voxels = ColumnVoxels::new(&chunks, origin - 1, origin - 1);
         let col = Column { ground: GROUND as f32, water: None, cover: Cover::Land, biome: Biome::Deciduous, temperature: 0.5, river: f32::MAX, clear: f32::MAX, worn: None };
         let cols = vec![col; PAD * PAD];
-        let grove = Grove { columns: &cols, x0: origin - 1, z0: origin - 1, seed, taken: &HashSet::new() };
+        let grove = Grove { columns: &cols, x0: origin - 1, z0: origin - 1, seed, taken: &HashSet::new(), built };
         let mut out = Vec::new();
         grow(&voxels, &build(), &grove, &mut out);
         out
@@ -783,6 +792,34 @@ mod tests {
             }
             assert!(seen > 500, "only {seen} pieces looked at");
         }
+    }
+
+    #[test]
+    fn no_twig_grows_from_timber_people_built() {
+        // The same limbs, once a tree's and once taken for the timbers of a bridge: the
+        // tree's grow twigs, the bridge's none, nor bark; the leaves are dressed either way.
+        let origin = 64;
+        let limbs: HashSet<IVec3> = (11..31).flat_map(|k| [IVec3::new(origin + k, 18, origin + 9), IVec3::new(origin + 9, 15, origin + k)]).collect();
+        let twigs_on_limbs = |boxes: &[PlantBox]| {
+            boxes
+                .iter()
+                .filter(|b| b.voxel == mat::TWIG)
+                .filter(|b| {
+                    let q = IVec3::from_array(b.lo).div_euclid(IVec3::splat(CELLS));
+                    FACES.iter().any(|&f| limbs.contains(&(q + f)))
+                })
+                .count()
+        };
+        let (mut wild, mut built, mut leaves) = (0, 0, 0);
+        for seed in 0..12 {
+            wild += twigs_on_limbs(&grown(origin, mat::BARK_OAK, mat::LEAVES_OAK, seed));
+            let b = grown_built(origin, mat::BARK_OAK, mat::LEAVES_OAK, seed, &limbs);
+            built += twigs_on_limbs(&b);
+            leaves += b.iter().filter(|b| b.voxel == mat::LEAVES_OAK).count();
+        }
+        assert!(wild > 0, "no twigs on the tree's limbs to begin with");
+        assert_eq!(built, 0, "twigs on built timber");
+        assert!(leaves > 0);
     }
 
     #[test]

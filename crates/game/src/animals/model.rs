@@ -57,6 +57,13 @@ impl Shape {
     pub fn bird(self) -> bool {
         matches!(self, Shape::Fowl | Shape::Duck | Shape::Goose)
     }
+
+    /// Whether its feet are kept one by one ([`Pose::feet`]), each set down and left
+    /// where it is as the body goes on over it, rather than swung with the stride: the
+    /// hens and the pigs, built on the grid of a quarter of a cell.
+    pub fn treads(self) -> bool {
+        matches!(self, Shape::Fowl | Shape::Pig)
+    }
 }
 
 /// Who an animal is in its herd.
@@ -742,16 +749,17 @@ pub struct Pose {
     /// A hen scratching at the ground: how far a foot rakes back, 0 to 1, the near foot
     /// when positive and the off one when negative.
     pub scratch: f32,
-    /// A fowl's feet, the near one first: where each is from the ground under its hip,
-    /// metres in the bird's own frame (out to its side, up, and ahead). The herd keeps
-    /// them, a foot on the ground staying where it was set down as the bird goes on over
-    /// it, so it never slides; and the legs are drawn reaching down to them.
-    pub feet: [[f32; 3]; 2],
+    /// The feet of a fowl or a pig (see [`Shape::treads`]), in the order [`hip`] numbers
+    /// them: where each is from the ground under its hip, metres in the animal's own
+    /// frame (out to its side, up, and ahead). The herd keeps them, a foot on the ground
+    /// staying where it was set down as the animal goes on over it, so it never slides;
+    /// and the legs are drawn reaching down to them. A fowl uses the first two.
+    pub feet: [[f32; 3]; 4],
 }
 
 impl Default for Pose {
     fn default() -> Self {
-        Pose { stride: 0.0, gait: Gait::Walk, reach: 0.0, graze: 0.0, alert: 0.0, look: 0.0, ears: 0.0, tail: 0.0, pitch: 0.0, afloat: false, flap: 0.0, scratch: 0.0, feet: [[0.0; 3]; 2] }
+        Pose { stride: 0.0, gait: Gait::Walk, reach: 0.0, graze: 0.0, alert: 0.0, look: 0.0, ears: 0.0, tail: 0.0, pitch: 0.0, afloat: false, flap: 0.0, scratch: 0.0, feet: [[0.0; 3]; 4] }
     }
 }
 
@@ -952,7 +960,7 @@ fn draw_beast(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: 
 
     // The neck from the top of the chest, and the head from the end of it; head down,
     // the neck comes from lower on the chest.
-    let root = if l.shape == Shape::Pig { 0.55 - 0.15 * pose.graze } else { 0.78 - 0.25 * pose.graze };
+    let root = 0.78 - 0.25 * pose.graze;
     let neck_root = Vec3::new(0.0, leg + bob + d * root, len * 0.42);
     let (rise, nod, neck_len) = carriage(l, pose, neck_root.y);
     let (neck_turn, head_turn) = (pose.look * 0.45, pose.look);
@@ -971,7 +979,7 @@ fn draw_beast(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: 
     let poll = reach_from(neck_root, -rise, neck_turn, neck_len);
     let [hw, hh, hl] = l.head;
     let skull = hl * 0.55;
-    let snout = if l.shape == Shape::Pig { hw * 0.75 } else { hw * 0.8 };
+    let snout = hw * 0.8;
     let mut head: Vec<Piece> = vec![
         ([-hw * 0.5, -hh * 0.5, -hh * 0.2], [hw, hh, skull + hh * 0.2], l.face),
         ([-snout * 0.5, -hh * 0.5, skull], [snout, hh * 0.72, hl - skull], l.muzzle),
@@ -979,10 +987,6 @@ fn draw_beast(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: 
         ([-hw * 0.5 - 0.012, hh * 0.08, skull * 0.55], [0.024, hh * 0.18, hh * 0.18], EYE),
         ([hw * 0.5 - 0.012, hh * 0.08, skull * 0.55], [0.024, hh * 0.18, hh * 0.18], EYE),
     ];
-    if l.shape == Shape::Pig {
-        // The flat disc of the snout.
-        head.push(([-snout * 0.45, -hh * 0.45, hl - 0.01], [snout * 0.9, hh * 0.6, 0.03], shade(l.muzzle, 0.8)));
-    }
     if l.beard {
         head.push(([-hw * 0.18, -hh * 0.5 - hl * 0.25, skull * 0.9], [hw * 0.36, hl * 0.28, hl * 0.2], l.dark));
     }
@@ -1003,7 +1007,6 @@ fn draw_beast(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: 
         let t = l.tail;
         let tw = (w * 0.12).clamp(0.03, 0.08);
         let (lift, colour) = match l.shape {
-            Shape::Pig => (-2.2, l.coat),
             Shape::Goat | Shape::Deer => (-2.5, l.coat),
             Shape::Sheep => (0.25, l.coat),
             _ => (0.12, l.coat),
@@ -1184,43 +1187,218 @@ fn draw_bird(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &
     }
 }
 
-/// How far ahead of the ground under its hip a fowl sets a foot down at the full step
-/// of its gait, metres, and so how far behind it the foot is when it lifts it again:
-/// half the ground one step covers. A planted foot stays where it was set down while
-/// the body goes on over it (see [`Pose::feet`]), so one round of the stride, a step of
-/// each foot, covers four times this.
-pub fn fowl_reach(l: &Look, gait: Gait) -> f32 {
+/// How far ahead of the ground under its hip a fowl or a pig sets a foot down at the
+/// full step of its gait, metres, and so how far behind it the foot is when it lifts it
+/// again: half the ground one step covers. A planted foot stays where it was set down
+/// while the body goes on over it (see [`Pose::feet`]), so one round of the stride, a
+/// step of each foot, covers four times this.
+pub fn step_reach(l: &Look, gait: Gait) -> f32 {
+    let pig = l.shape == Shape::Pig;
     l.leg * match gait {
+        Gait::Walk if pig => 0.6,
         Gait::Walk => 0.5,
+        Gait::Trot if pig => 0.75,
         Gait::Trot => 0.7,
         Gait::Run => 0.9,
     }
 }
 
-/// How high a fowl lifts a foot it is bringing forward, at the top of the step, metres.
-pub fn fowl_lift(l: &Look) -> f32 {
-    l.leg * 0.28
+/// How high a fowl or a pig lifts a foot it is bringing forward, at the top of the
+/// step, metres.
+pub fn step_lift(l: &Look) -> f32 {
+    l.leg * if l.shape == Shape::Pig { 0.22 } else { 0.28 }
 }
 
-/// Where a fowl's feet are (as [`Pose::feet`] has them) as it walks straight on at a
-/// steady pace, `stride` through its stride and stepping `reach` (0 to 1) of its gait's
-/// full step: each foot in turn set down ahead and left planted as the body goes over it
-/// for half the round, then lifted and brought forward again. The animals' gallery
-/// shows a fowl walking with it; out in the world the herd tracks each foot itself.
-pub fn steady_feet(l: &Look, gait: Gait, stride: f32, reach: f32) -> [[f32; 3]; 2] {
+/// How many feet [`Pose::feet`] keeps for it: two for a fowl, four for a pig.
+pub fn feet_of(l: &Look) -> usize {
+    if l.shape == Shape::Pig { 4 } else { 2 }
+}
+
+/// Where the hip of foot `k` is, metres out to the side and ahead from the middle of
+/// the animal: a fowl's near and off foot; a pig's near fore, off fore, near hind and off
+/// hind, as [`Gait::timing`] numbers a beast's legs.
+pub fn hip(l: &Look, k: usize) -> [f32; 2] {
+    let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+    if l.shape == Shape::Pig {
+        let (_, x, z) = pig_legs(l);
+        [side * x, if k < 2 { z } else { -z }]
+    } else {
+        [side * l.width * 0.22, 0.0]
+    }
+}
+
+/// Which half of the stride foot `k` is set down in: a fowl's two feet in turn, and a
+/// pig's in diagonal pairs, the near fore with the off hind, so that two are always on
+/// the ground. The feet of a pair are set down and lifted together, and a pair ends its
+/// step as the other begins, so either can stop on the dot of a step's end.
+pub fn pair(l: &Look, k: usize) -> usize {
+    if l.shape == Shape::Pig { [0, 1, 1, 0][k & 3] } else { k & 1 }
+}
+
+/// Where the feet of a fowl or a pig are (as [`Pose::feet`] has them) as it walks
+/// straight on at a steady pace, `stride` through its stride and stepping `reach` (0 to
+/// 1) of its gait's full step: each foot in turn set down ahead and left planted as the
+/// body goes over it for half the round, then lifted and brought forward again. The
+/// animals' gallery shows one walking with it; out in the world the herd tracks each
+/// foot itself.
+pub fn steady_feet(l: &Look, gait: Gait, stride: f32, reach: f32) -> [[f32; 3]; 4] {
     let pi = std::f32::consts::PI;
-    let a = fowl_reach(l, gait) * reach;
-    let mut feet = [[0.0; 3]; 2];
-    for (k, foot) in feet.iter_mut().enumerate() {
-        let u = (stride + pi * k as f32).rem_euclid(2.0 * pi);
+    let a = step_reach(l, gait) * reach;
+    let mut feet = [[0.0; 3]; 4];
+    for (k, foot) in feet.iter_mut().enumerate().take(feet_of(l)) {
+        let u = (stride + pi * pair(l, k) as f32).rem_euclid(2.0 * pi);
         *foot = if u < pi {
             [0.0, 0.0, a * (1.0 - 2.0 * u / pi)]
         } else {
             let q = (u - pi) / pi;
-            [0.0, fowl_lift(l) * (pi * q).sin() * reach.min(1.0), -a * (pi * q).cos()]
+            [0.0, step_lift(l) * (pi * q).sin() * reach.min(1.0), -a * (pi * q).cos()]
         };
     }
     feet
+}
+
+/// The grid the hens and the pigs are built on, metres: a quarter of a cell.
+const Q: f32 = 0.025;
+
+fn snap(v: f32) -> f32 {
+    (v / Q).round() * Q
+}
+
+/// A block of a part on the grid of [`Q`]: centred across at `x`, from `y` and `z` up
+/// and ahead, `size` big, each measure on the grid and none less than one step of it.
+fn block(x: f32, y: f32, z: f32, size: [f32; 3], c: Rgb) -> Piece {
+    let size = size.map(|v| snap(v).max(Q));
+    ([snap(x * 2.0) * 0.5 - size[0] * 0.5, snap(y), snap(z)], size, c)
+}
+
+/// A pig's legs: how thick each is, and how far out and ahead (or back) of its middle
+/// each hip is, on the grid.
+fn pig_legs(l: &Look) -> (f32, f32, f32) {
+    let lw = snap((l.width * 0.24).clamp(0.05, 0.1)).max(Q);
+    (lw, snap(l.width * 0.5 - lw * 0.6), snap(l.length * 0.5 - lw * 1.3))
+}
+
+/// Draws a pig or a wild boar with its feet at `feet`, in square blocks on the grid of
+/// a quarter of a cell, as the hens are: a deep barrel of a body, rounded over the back
+/// and stepped in at the rump, its belly under it, a sow's markings over it and a boar's
+/// bristling ridge on his shoulders; a short thick neck and a long head tapering to the
+/// flat disc of the snout, a boar's tusks curving up beside it; broad ears, pricked or
+/// hanging forward over the eyes; four short legs, each on its dark trotter; and the tail
+/// high on the rump, a pig's curled up over itself and away from the body, a boar's
+/// hanging straight with a tuft at its end.
+///
+/// The feet go where [`Pose::feet`] puts them and the legs reach down to them from the
+/// hips, so a trotter on the ground stays put as the body goes over it, and one coming
+/// forward is lifted clear. The four trotters are the last four boxes.
+fn draw_pig(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &mut Vec<ParticleInstance>) {
+    let frame = Frame::new(feet, cam, facing, pose.pitch);
+    let (len, w, d, leg) = (l.length, l.width, l.depth, l.leg);
+    let mut part = |joint: Vec3, pitch: f32, turn: f32, roll: f32, pieces: &[Piece]| frame.part(out, joint, pitch, turn, roll, pieces);
+    // The barrel from the top of the legs, a narrower block over the back to round it, the
+    // belly hanging a step below, and the rump stepped in at the back.
+    let (bw, bd) = (snap(w), snap(d * 0.84));
+    let back = (snap(d) - bd).max(Q);
+    let mut body = vec![
+        block(0.0, leg, -len * 0.45, [w, bd, len * 0.9], l.coat),
+        block(0.0, leg + bd, -len * 0.4, [bw - 2.0 * Q, back, len * 0.8], l.coat),
+        block(0.0, leg - Q, -len * 0.34, [bw - 2.0 * Q, Q * 2.0, len * 0.66], l.belly),
+        block(0.0, leg + Q, -len * 0.5, [bw - 2.0 * Q, bd - 2.0 * Q, len * 0.06], shade(l.coat, 0.96)),
+    ];
+    // Markings stand a step proud of the barrel, so they never lie in its faces.
+    let (mw, md) = (bw + Q, bd + Q);
+    match l.marks {
+        Marks::None => {}
+        // A saddleback's band round the shoulders, down to the forelegs.
+        Marks::Belt => body.push(block(0.0, leg - Q * 0.5, len * 0.12, [mw, md + back, len * 0.24], l.mark)),
+        // A humbug's pale stripe along the spine.
+        Marks::Stripe => body.push(block(0.0, leg + bd + back, -len * 0.4, [w * 0.3, Q, len * 0.75], l.mark)),
+        Marks::Pied => body.extend([block(0.0, leg + Q * 2.0, -len * 0.36, [mw, md * 0.6, len * 0.26], l.mark), block(0.0, leg + d * 0.4, len * 0.06, [mw, md * 0.45, len * 0.18], l.mark)]),
+        Marks::Saddle => body.push(block(0.0, leg + d * 0.4, -len * 0.15, [mw, md * 0.4, len * 0.3], l.mark)),
+    }
+    if l.hump > 0.0 {
+        // A boar's ridge of bristles over the shoulders, standing up from the back.
+        body.push(block(0.0, leg + bd + back, len * 0.02, [w * 0.36, l.hump, len * 0.34], l.dark));
+    }
+    part(Vec3::ZERO, 0.0, 0.0, 0.0, &body);
+
+    // The neck from low on the chest, and the head from the end of it, the snout carried
+    // low and brought down to the ground to root.
+    let neck_root = Vec3::new(0.0, leg + d * (0.5 - 0.12 * pose.graze), len * 0.4);
+    let (rise, nod, neck_len) = carriage(l, pose, neck_root.y);
+    let (neck_turn, head_turn) = (pose.look * 0.45, pose.look);
+    let nw = l.neck_width;
+    part(neck_root, -rise, neck_turn, 0.0, &[block(0.0, -nw * 0.5, -nw * 0.2, [nw, nw, neck_len + nw * 0.3], l.coat)]);
+    let poll = reach_from(neck_root, -rise, neck_turn, neck_len);
+    let [hw, hh, hl] = l.head;
+    let (sw, sh) = (snap(hw), snap(hh));
+    let skull = snap(hl * 0.5);
+    let snout = snap(hl - skull);
+    let mut head: Vec<Piece> = vec![
+        block(0.0, -hh * 0.5, -hh * 0.2, [hw, hh, skull + hh * 0.2], l.face),
+        // Tapering to the snout, and the snout's flat disc a step proud of its end.
+        block(0.0, -hh * 0.5, skull, [sw * 0.66, sh * 0.6, snout], l.muzzle),
+        block(0.0, -hh * 0.46, skull + snout, [sw * 0.5, sh * 0.46, Q], shade(l.muzzle, 0.78)),
+        // Both eyes in one block a step wider than the skull, showing at either side.
+        block(0.0, hh * 0.08, skull * 0.45, [sw + Q, Q, Q], EYE),
+    ];
+    if l.horns == Horns::Tusks {
+        for side in [1.0f32, -1.0] {
+            head.push(block(side * (sw * 0.33 + Q * 0.5), -hh * 0.3, skull + snout - Q * 2.0, [Q, Q * 2.0, Q], l.horn_colour));
+        }
+    }
+    part(poll, nod, head_turn, 0.0, &head);
+    // The ears from the back of the crown, broad and flat: pricked up and forward, or
+    // hanging down over the eyes, flicking now and then.
+    let e = l.ear;
+    for side in [1.0f32, -1.0] {
+        let flick = pose.ears * if side > 0.0 { 1.0 } else { -0.4 };
+        let base = poll + spin(tip(Vec3::new(side * sw * 0.32, sh * 0.5, 0.0), nod), head_turn);
+        let up = -0.9 + 1.5 * l.lop + flick * 0.25;
+        part(base, nod + up, head_turn + side * 0.35, side * 0.25, &[block(0.0, 0.0, 0.0, [e * 0.8, Q, e], shade(l.face, 0.94))]);
+    }
+
+    // The tail, high on the rump. A pig's goes back and up, over and down again in a
+    // curl, away from the body; a boar's hangs straight, with a dark tuft. It swishes.
+    let rump = Vec3::new(0.0, leg + bd - Q * 2.0, -len * 0.5 + Q);
+    if l.kind == Kind::Boar {
+        part(rump, 0.25, pose.tail * 0.5, 0.0, &[block(0.0, -l.tail, -Q, [Q, l.tail, Q], l.coat), block(0.0, -l.tail - Q * 2.0, -Q * 1.5, [Q * 2.0, Q * 3.0, Q * 2.0], l.dark)]);
+    } else {
+        let t = snap(l.tail * 0.5).max(Q * 2.0);
+        part(
+            rump,
+            0.0,
+            pose.tail * 0.4,
+            0.0,
+            &[
+                block(0.0, 0.0, -t - Q, [Q, Q, t + Q], l.coat),
+                block(0.0, 0.0, -t - Q * 2.0, [Q, t + Q, Q], l.coat),
+                block(0.0, t, -t - Q, [Q, Q, t], l.coat),
+                block(0.0, Q, -Q * 2.0, [Q, t - Q, Q], l.coat),
+            ],
+        );
+    }
+
+    // Four legs reaching from the hips down to where the trotters are: one on the ground
+    // stays put, one coming forward is lifted clear. The trotters go last.
+    let (lw, _, _) = pig_legs(l);
+    let toe = Q * 2.0;
+    let mut trotters = [Vec3::ZERO; 4];
+    for (k, at_foot) in trotters.iter_mut().enumerate() {
+        let [hx, hz] = hip(l, k);
+        let top = Vec3::new(hx, leg + Q, hz);
+        let [x, lift, z] = pose.feet[k];
+        let at = Vec3::new(hx + x, lift, hz + z);
+        *at_foot = at;
+        let v = at + Vec3::Y * toe - top;
+        let reach = v.length().max(1e-3);
+        let roll = (v.x / reach).clamp(-1.0, 1.0).asin();
+        let pitch = (-v.z).atan2(-v.y);
+        let thigh = if k < 2 { l.coat } else { shade(l.coat, 0.95) };
+        part(top, pitch, 0.0, roll, &[block(0.0, -reach, -lw * 0.5, [lw, reach + Q, lw], thigh)]);
+    }
+    for at in trotters {
+        part(at, 0.0, 0.0, 0.0, &[block(0.0, 0.0, -lw * 0.5 - Q * 0.5, [lw, toe, lw + Q], shade(l.socks, 0.62))]);
+    }
 }
 
 /// Draws a hen or a cock (or a junglefowl) with its feet at `feet`, in a few square
@@ -1236,15 +1414,6 @@ pub fn steady_feet(l: &Look, gait: Gait, stride: f32, reach: f32) -> [[f32; 3]; 
 /// forward is lifted clear. Pecking, it crouches and tips over until the beak is at the
 /// ground; scratching, one foot rakes back at a time.
 fn draw_fowl(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &mut Vec<ParticleInstance>) {
-    /// The grid its blocks are sized and set on, metres.
-    const Q: f32 = 0.025;
-    let snap = |v: f32| (v / Q).round() * Q;
-    // A block centred across at `x`, from `y` and `z` up and ahead, `size` big, each
-    // measure on the grid and none less than one step of it.
-    let block = |x: f32, y: f32, z: f32, size: [f32; 3], c: Rgb| -> Piece {
-        let size = size.map(|v| snap(v).max(Q));
-        ([snap(x * 2.0) * 0.5 - size[0] * 0.5, snap(y), snap(z)], size, c)
-    };
     let frame = Frame::new(feet, cam, facing, pose.pitch);
     let (len, w, d) = (l.length, l.width, l.depth);
     let male = l.role == Role::Male;
@@ -1331,7 +1500,7 @@ fn draw_fowl(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &
         let pitch = (-v.z).atan2(-v.y);
         part(hip, pitch, 0.0, roll, &[block(0.0, -reach * 0.3, -lw * 1.3, [lw * 2.3, reach * 0.42, lw * 2.6], shade(l.breast, 0.92)), block(0.0, -reach, -lw * 0.5, [lw, reach * 0.8, lw], l.socks)]);
         // The foot flat on the ground, its toes drooping as it is lifted.
-        let droop = (at.y / fowl_lift(l).max(1e-3)).clamp(0.0, 1.0) * 0.5;
+        let droop = (at.y / step_lift(l).max(1e-3)).clamp(0.0, 1.0) * 0.5;
         part(at, droop, 0.0, 0.0, &[([-foot * 0.5, 0.0, -lw * 0.5], [foot, Q, foot * 1.2], l.socks)]);
     }
 }
@@ -1340,6 +1509,8 @@ fn draw_fowl(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &
 pub fn draw(l: &Look, feet: DVec3, facing: f32, pose: &Pose, cam: DVec3, out: &mut Vec<ParticleInstance>) {
     if l.shape == Shape::Fowl {
         draw_fowl(l, feet, facing, pose, cam, out);
+    } else if l.shape == Shape::Pig {
+        draw_pig(l, feet, facing, pose, cam, out);
     } else if l.shape.bird() {
         draw_bird(l, feet, facing, pose, cam, out);
     } else {

@@ -916,9 +916,9 @@ impl<'a> Cx<'a> {
     }
 
     /// A stiff banner `wide` cells along x (or z if `across_z`) and `long` down from
-    /// `top`, in rows two cells deep, in cells of the frame (see [`cloth::hanging`]).
+    /// `top`, in cells of the frame (see [`cloth::hanging`]).
     pub fn hanging(&mut self, top: IVec3, wide: i32, long: i32, across_z: bool, colour: impl Fn(i32, i32) -> Option<Voxel>) {
-        let parts = cloth::hanging(top, wide, long, across_z, 2, colour);
+        let parts = cloth::hanging(top, wide, long, across_z, colour);
         self.plants(parts);
     }
 

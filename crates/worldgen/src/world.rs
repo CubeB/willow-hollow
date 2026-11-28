@@ -1657,12 +1657,18 @@ impl GameWorld {
         // Bark, twigs and leaf clusters, clear of the moss and climbers already there.
         if placements.iter().any(|p| features::tree_detail::has_detail(p.species)) {
             features::tree_detail::occupied(&plants[before_moss..], &mut standing);
+            // The timbers of bridges and buildings are of the same wood as the trees'
+            // limbs, but sprout no twigs (#215).
+            let inside = |q: IVec3| (wx0..wx0 + PAD as i32).contains(&q.x) && (wz0..wz0 + PAD as i32).contains(&q.z);
+            let built: HashSet<IVec3> =
+                stamps.iter().flat_map(|s| s.voxels.iter()).map(|&(p, v)| (p + origin, v)).filter(|&(q, v)| inside(q) && features::tree_detail::is_wood(v)).map(|(q, _)| q).collect();
             let grove = features::tree_detail::Grove {
                 columns: &columns,
                 x0: wx0,
                 z0: wz0,
                 seed: self.seed,
                 taken: &standing,
+                built: &built,
             };
             features::tree_detail::grow(&voxels, &self.materials, &grove, &mut plants);
         }

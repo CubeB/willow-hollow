@@ -730,15 +730,16 @@ impl Herd {
                         // Stepped aside, not slid.
                         let moved = (push.length() / v64(1.0)) as f32;
                         b.step += moved / dt.max(1e-3);
-                        if b.look.shape != Shape::Fowl {
+                        if !b.look.shape.treads() {
                             let tau = std::f32::consts::TAU;
                             b.pose.stride = (b.pose.stride + moved / stride_length(&b.look, b.speed.max(h.walk), h) * tau).rem_euclid(tau);
                         }
                     }
                 }
             }
-            // A bird's feet go with all it did this moment: walked, turned and was jostled.
-            if b.look.shape == Shape::Fowl {
+            // A hen's or a pig's feet go with all it did this moment: walked, turned and was
+            // jostled.
+            if b.look.shape.treads() {
                 tread(&mut b, was, facing_was, dt, h);
             }
             self.pose(&mut b, dt, ground, near.map(|n| n.0));
@@ -928,8 +929,8 @@ impl Herd {
         // the feet step round, a little way for each turn.
         let turned = (b.facing - facing_was).abs() * b.look.width * 0.8;
         b.step = turned / dt.max(1e-3);
-        // A fowl's feet are kept one by one instead (see `tread`).
-        if b.look.shape != Shape::Fowl {
+        // A fowl's and a pig's feet are kept one by one instead (see `tread`).
+        if !b.look.shape.treads() {
             let gone = b.speed * along * dt + turned;
             let stride = stride_length(&b.look, b.speed, h);
             b.pose.stride = (b.pose.stride + gone / stride * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
@@ -1072,35 +1073,37 @@ fn gait_of(speed: f32, h: Habits) -> Gait {
     }
 }
 
-/// Moves a fowl's feet (`Pose::feet`) with all it did this moment, from standing at
-/// `was` facing `facing_was`. The stride goes round with how far the ground under the
-/// hip that moved most went, a step of each foot to a round: a foot on the ground stays
-/// where it was set down, the body going on over it, and the foot in the air is brought
-/// to where it will next be set down, ahead along the way the ground under its hip is
-/// going, as far ahead as it will end behind. So walking, running, turning on the spot
-/// or being jostled aside, each foot is set down and lifted and never slides. Stopped,
-/// a foot in the air is put down, and one left out of place is brought in under its hip.
+/// Moves the feet of a fowl or a pig (`Pose::feet`) with all it did this moment, from
+/// standing at `was` facing `facing_was`. The stride goes round with how far the ground
+/// under the hip that moved most went, a step of each foot to a round, the feet set down
+/// in turn (a pig's in diagonal pairs, `model::pair`): a foot on the ground stays where
+/// it was set down, the body going on over it, and a foot in the air is brought to where
+/// it will next be set down, ahead along the way the ground under its hip is going, as
+/// far ahead as it will end behind. So walking, running, turning on the spot or being
+/// jostled aside, each foot is set down and lifted and never slides. Stopped, the feet in
+/// the air are put down, and any left out of place are brought in under their hips.
 fn tread(b: &mut Beast, was: DVec3, facing_was: f32, dt: f32, h: Habits) {
     let pi = std::f32::consts::PI;
-    let hip = b.look.width * 0.22;
-    // The bird's own frame at a heading: out to its side, and ahead.
+    let n = model::feet_of(&b.look);
+    // The animal's own frame at a heading: out to its side, and ahead.
     let side = |f: f32| DVec2::new(f.sin() as f64, -f.cos() as f64);
     let ahead = |f: f32| DVec2::new(f.cos() as f64, f.sin() as f64);
     let to_world = |v: [f32; 3], f: f32| side(f) * v[0] as f64 + ahead(f) * v[2] as f64;
     let to_body = |w: DVec2, f: f32| [w.dot(side(f)) as f32, w.dot(ahead(f)) as f32];
     let (now, then) = (b.flat(), DVec2::new(was.x, was.z));
     let f = b.facing;
-    // How far the ground under each hip went, metres, in the frame the bird has now.
-    let mut moved = [[0.0f32; 2]; 2];
-    for (k, m) in moved.iter_mut().enumerate() {
-        let s = if k == 0 { hip } else { -hip };
-        let gone = (now + side(f) * v64(s) - then - side(facing_was) * v64(s)) / v64(1.0);
+    // How far the ground under each hip went, metres, in the frame the animal has now.
+    let mut moved = [[0.0f32; 2]; 4];
+    for (k, m) in moved.iter_mut().enumerate().take(n) {
+        let [x, z] = model::hip(&b.look, k);
+        let hip = [x, 0.0, z];
+        let gone = (now + to_world(hip, f) * v64(1.0) - then - to_world(hip, facing_was) * v64(1.0)) / v64(1.0);
         *m = to_body(gone, f);
     }
-    let most = moved.iter().map(|m| (m[0] * m[0] + m[1] * m[1]).sqrt()).fold(0.0, f32::max);
+    let most = moved.iter().take(n).map(|m| (m[0] * m[0] + m[1] * m[1]).sqrt()).fold(0.0, f32::max);
     let gait = gait_of(b.speed, h);
     // A shorter step going slowly, so as not to step too slowly either.
-    let a = model::fowl_reach(&b.look, gait) * (most / dt.max(1e-3) / h.walk.max(0.1)).clamp(0.35, 1.0);
+    let a = model::step_reach(&b.look, gait) * (most / dt.max(1e-3) / h.walk.max(0.1)).clamp(0.35, 1.0);
     let before = b.pose.stride;
     let moving = most > 1e-5;
     let du = if moving {
@@ -1109,20 +1112,23 @@ fn tread(b: &mut Beast, was: DVec3, facing_was: f32, dt: f32, h: Habits) {
     } else {
         let into = before.rem_euclid(pi);
         let lifting = if before.rem_euclid(2.0 * pi) < pi { 1 } else { 0 };
-        let [x, _, z] = b.pose.feet[lifting];
-        if into > 1e-4 || (x * x + z * z).sqrt() > a * 0.5 {
+        let out_of_place = (0..n).filter(|&k| model::pair(&b.look, k) == lifting).any(|k| {
+            let [x, _, z] = b.pose.feet[k];
+            (x * x + z * z).sqrt() > a * 0.5
+        });
+        if into > 1e-4 || out_of_place {
             // Finish the step, and no further.
             (dt * 3.0 * pi).min(pi - into)
         } else {
             0.0
         }
     };
-    let lift = model::fowl_lift(&b.look);
-    for (k, m) in moved.iter().enumerate() {
+    let lift = model::step_lift(&b.look);
+    for (k, m) in moved.iter().enumerate().take(n) {
         let foot = &mut b.pose.feet[k];
-        let u = (before + pi * k as f32).rem_euclid(2.0 * pi);
+        let u = (before + pi * model::pair(&b.look, k) as f32).rem_euclid(2.0 * pi);
         if u < pi {
-            // On the ground: it stays where it is in the world while the bird turns and
+            // On the ground: it stays where it is in the world while the animal turns and
             // goes on over it.
             let at = to_world(*foot, facing_was);
             let [x, z] = to_body(at, f);
@@ -1522,29 +1528,32 @@ mod tests {
         assert!(scratched > 30 && pecks > 20, "{scratched} moments scratching, {pecks} pecks");
     }
 
-    #[test]
-    fn a_hens_feet_keep_pace_with_the_ground_she_covers_and_never_slide() {
+    /// Kept `kept` about a pen of `pen` metres for `seconds`, and a wild herd of `wild`
+    /// running from someone come among them for a few: how far they went and turned, the
+    /// gaits they went at, and how far their planted feet slid under them against how far
+    /// the ground they were planted on was gone over, all in metres.
+    fn feet_kept_pace(kept: Kind, pen: f32, seconds: f32, wild: Kind) -> (f64, f32, HashSet<Gait>, f64, f64) {
         let pi = std::f32::consts::PI;
-        // Where each foot is drawn, in world voxels: the last block of each leg.
+        // Where each foot is drawn, in world voxels: a hen's the last block of each leg,
+        // a pig's its trotters, the last four boxes.
         let feet_of = |b: &Beast| {
             let mut out = Vec::new();
             model::draw(&b.look, b.pos, b.facing, &b.pose, DVec3::ZERO, &mut out);
             let n = out.len();
-            [out[n - 4].pos, out[n - 1].pos].map(|p| DVec2::new(p[0] as f64, p[2] as f64))
+            let at = if model::feet_of(&b.look) == 4 { [n - 4, n - 3, n - 2, n - 1] } else { [n - 4, n - 1, n - 1, n - 1] };
+            at.map(|k| DVec2::new(out[k].pos[0] as f64, out[k].pos[2] as f64))
         };
         let g = ground(400, |_, _| None);
-        // Hens about their run, walking, dashing, turning and jostling; and junglefowl
-        // running from someone come among them.
-        let pen = Pen::rect(DVec2::ZERO, DVec2::new(v64(3.0), v64(3.0)), 0.0, None);
-        let mut hens = Herd::kept(Kind::Chicken, 6, pen, 10.0, 7, String::new());
-        hens.stand_up(&g);
-        let mut wild = Herd::wild(&site(Kind::Junglefowl, 6));
+        let fold = Pen::rect(DVec2::ZERO, DVec2::new(v64(pen), v64(pen)), 0.0, None);
+        let mut home = Herd::kept(kept, 6, fold, 10.0, 7, String::new());
+        home.stand_up(&g);
+        let mut wild = Herd::wild(&site(wild, 6));
         wild.stand_up(&g);
         let near = wild.beasts[0].pos;
         let (mut went, mut planted, mut slid, mut turned) = (0.0f64, 0.0f64, 0.0f64, 0.0f32);
         let mut gaits = HashSet::new();
-        for (herd, player, seconds) in [(&mut hens, None, 90.0), (&mut wild, Some(near), 12.0)] {
-            let mut was: Vec<(Beast, [DVec2; 2])> = herd.beasts.iter().map(|b| (b.clone(), feet_of(b))).collect();
+        for (herd, player, seconds) in [(&mut home, None, seconds), (&mut wild, Some(near), 12.0)] {
+            let mut was: Vec<(Beast, [DVec2; 4])> = herd.beasts.iter().map(|b| (b.clone(), feet_of(b))).collect();
             run(herd, &g, player, seconds, |h| {
                 for (b, (w, at)) in h.beasts.iter().zip(was.iter_mut()) {
                     let now = feet_of(b);
@@ -1554,10 +1563,11 @@ mod tests {
                     if moved > 1e-4 {
                         gaits.insert(b.pose.gait);
                     }
-                    for k in 0..2 {
+                    for k in 0..model::feet_of(&b.look) {
                         // On the ground the whole moment: through the first half of its
                         // round both before and after, and not scratching.
-                        let (u0, u1) = ((w.pose.stride + pi * k as f32).rem_euclid(2.0 * pi), (b.pose.stride + pi * k as f32).rem_euclid(2.0 * pi));
+                        let p = pi * model::pair(&b.look, k) as f32;
+                        let (u0, u1) = ((w.pose.stride + p).rem_euclid(2.0 * pi), (b.pose.stride + p).rem_euclid(2.0 * pi));
                         if u0 < pi && u1 < pi && u1 >= u0 && b.pose.scratch == 0.0 && w.pose.scratch == 0.0 {
                             planted += moved;
                             slid += now[k].distance(at[k]);
@@ -1567,12 +1577,32 @@ mod tests {
                 }
             });
         }
-        assert!(went > v64(40.0), "the birds went only {} m", went / v64(1.0));
+        (went / v64(1.0), turned, gaits, slid / v64(1.0), planted / v64(1.0))
+    }
+
+    #[test]
+    fn a_hens_feet_keep_pace_with_the_ground_she_covers_and_never_slide() {
+        // Hens about their run, walking, dashing, turning and jostling; and junglefowl
+        // running from someone come among them.
+        let (went, turned, gaits, slid, planted) = feet_kept_pace(Kind::Chicken, 3.0, 90.0, Kind::Junglefowl);
+        assert!(went > 40.0, "the birds went only {went} m");
         assert!(turned > 20.0, "the birds turned only {turned} radians");
         assert!(gaits.len() == 3, "only {gaits:?}");
         // The body goes on over the planted foot as far as the stride says the step
         // carries it, so the foot slides by no more than a hair of what is covered.
-        assert!(slid < planted * 0.03, "planted feet slid {:.3} m while the birds went {:.3} m over them", slid / v64(1.0), planted / v64(1.0));
+        assert!(slid < planted * 0.03, "planted feet slid {slid:.3} m while the birds went {planted:.3} m over them");
+    }
+
+    #[test]
+    fn a_pigs_trotters_keep_pace_with_the_ground_and_never_slide() {
+        // Pigs about their sty, walking, turning and jostling; and wild boar running from
+        // someone come among them. A pig's feet go down in diagonal pairs, each pair
+        // planted as the other is lifted.
+        let (went, turned, gaits, slid, planted) = feet_kept_pace(Kind::Pig, 6.0, 120.0, Kind::Boar);
+        assert!(went > 30.0, "the pigs went only {went} m");
+        assert!(turned > 10.0, "the pigs turned only {turned} radians");
+        assert!(gaits.len() >= 2, "only {gaits:?}");
+        assert!(slid < planted * 0.03, "planted trotters slid {slid:.3} m while the pigs went {planted:.3} m over them");
     }
 
     #[test]

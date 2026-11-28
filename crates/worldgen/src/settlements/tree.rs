@@ -637,7 +637,7 @@ fn ribbons(
     under.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1.x, a.1.y, a.1.z).cmp(&(b.1.x, b.1.y, b.1.z))));
     // Whether the voxels by a ribbon hanging in column `(vx, vz)` from `top` (a voxel
     // level) down `cells` are all clear of the tree: its own, and those `about` it that
-    // it or the fresh one beside it comes within a cell of. A ribbon steps out downwind a
+    // it or the fresh one beside it comes within a cell of. A ribbon leans out downwind a
     // little, so it is kept a cell from bark and leaves, never against them or through
     // them (#207).
     let clear = |vx: i32, vz: i32, top: i32, cells: i32, about: [IVec3; 3]| {
@@ -650,8 +650,8 @@ fn ribbons(
     let mut held: Vec<(IVec3, IVec3)> = Vec::new();
     // Ties one on at `knot`, two cells wide along z if `along_z`: a short strip of a few
     // cells, a hand or two long, so it reads as tied cloth at the grid of the world
-    // rather than a long sheet streaming, and stiff, stepping out a little in the wind
-    // rather than bending (#207). There must be room below for the fresh ribbon tied
+    // rather than a long sheet streaming, and stiff, one flat piece leaning out a little
+    // in the wind rather than bending (#207, #215). There must be room below for the fresh ribbon tied
     // beside it at a festival too (see [`fresh`]).
     let tie = |knot: IVec3, along_z: bool, h: u32, about: [IVec3; 3], out: &mut Vec<PlantBox>, knots: &mut Vec<IVec3>, held: &mut Vec<(IVec3, IVec3)>| {
         let room = room(knot);
@@ -672,7 +672,7 @@ fn ribbons(
         }
         held.extend(pair);
         let dye = DYES[(h >> 4) as usize % DYES.len()];
-        out.extend(cloth::hanging(knot, 2, length, along_z, 1, |_, _| Some(dye)));
+        out.extend(cloth::hanging(knot, 2, length, along_z, |_, _| Some(dye)));
         knots.push(knot);
         true
     };
@@ -741,7 +741,7 @@ fn ribbons(
             let (axis, across) = (out_dir.abs(), if along_z { IVec3::Z } else { IVec3::X });
             let from = if out_dir.x + out_dir.z > 0 { 1 - CELLS } else { 1 };
             let (lo, hi) = (knot - IVec3::Y + axis * from, knot + axis * (from + CELLS - 1) + across * 2);
-            let band = PlantBox { lo: lo.to_array(), hi: hi.to_array(), flap: 1, ..out[before] };
+            let band = PlantBox { lo: lo.to_array(), hi: hi.to_array(), flap: 1, season: 0, ..out[before] };
             out.push(band);
         }
     }
@@ -831,7 +831,8 @@ mod tests {
             assert!(wood(over) || beside, "the ribbon tied at {k} hangs from nothing");
         }
         assert!(d.knots.iter().all(|k| wood(k.div_euclid(cells))), "an elder oak's ribbons hang from its limbs");
-        // Each length of ribbon hangs in the air, above the ground, from the one above it.
+        // Each ribbon hangs in the air, above the ground, from its knot or from the cloth
+        // above it.
         let world_column = |x: i32, z: i32| w.column(x, z).top();
         let mut by_cell: HashSet<IVec3> = HashSet::new();
         for b in d.fine.iter().filter(|b| b.cloth() != voxel::mesh::Cloth::None) {
@@ -842,8 +843,8 @@ mod tests {
             assert!(v.y > world_column(v.x, v.z) + 1, "ribbon at {v} touches the ground");
         }
         for b in d.fine.iter().filter(|b| b.cloth() != voxel::mesh::Cloth::None) {
-            let top = IVec3::from_array(b.lo) + IVec3::Y;
-            assert!(by_cell.contains(&top) || d.knots.iter().any(|k| *k == top), "a length of ribbon at {:?} hangs from nothing", b.lo);
+            let top = IVec3::new(b.lo[0], b.hi[1], b.lo[2]);
+            assert!(by_cell.contains(&top) || d.knots.iter().any(|k| *k == top), "a ribbon at {:?} hangs from nothing", b.lo);
         }
         // Every offering stands on the ground or on another part of itself, on worn ground,
         // in the clear.

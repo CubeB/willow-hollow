@@ -84,12 +84,12 @@ impl Town<'_> {
             // The pole it hangs from, a voxel long along the wall.
             fine.push(PlantBox { lo: a.to_array(), hi: (a + across * CELLS + depth + IVec3::Y).to_array(), voxel: mat::PLANK_DARK, sway_lo: false, sway_hi: false, thin: 0, season: 0, flap: 0 });
             // The banner, the pole's length across and hanging flat to the wall, red one
-            // side and blue the other: stiff, in rows that step out a little in the wind,
+            // side and blue the other: stiff, leaning out a little in the wind as one piece,
             // with a notch cut in the middle of its hem (#203).
             let colour = if n == 0 { mat::CLOTH_RED } else { mat::CLOTH_BLUE };
             let length = 14;
             let cut = |i: i32, k: i32| (k < length - 2 || i == 0 || i == CELLS - 1).then_some(colour);
-            fine.extend(cloth::hanging(a, CELLS, length, across.z != 0, 2, cut));
+            fine.extend(cloth::hanging(a, CELLS, length, across.z != 0, cut));
         }
         net.add_stamp_tagged(Vec::new(), fine, Tag::Boon { settlement: self.k as u32, boon: Boon::GuildHall });
         net.years.sites.push(Site { settlement: self.k as u32, boon: Boon::GuildHall, at: door });

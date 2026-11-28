@@ -89,16 +89,17 @@ pub struct PlantBox {
     /// between two posts gives in the wind where this box hangs on it: 1 where it is tied
     /// fast to 31 in the middle of a long span. The box rides the line as it swings, and
     /// where it hangs free (`sway_lo` or `sway_hi`) it flaps as cloth does: a string of
-    /// prayer flags. See [`flap_code`]. Its top two bits make it a ribbon or a sheet
-    /// instead: see [`Cloth`].
+    /// prayer flags. See [`flap_code`]. Its top two bits make it a ribbon, a sheet or a
+    /// stiff hanging instead: see [`Cloth`].
     pub flap: u8,
 }
 
-/// What kind of cloth a plant box is, as its [`PlantBox::flap`] holds it (and for a ribbon
-/// or a sheet, its [`PlantBox::season`], which cloth has no other use for). The top two
-/// bits of `flap` say which: neither for a line, as prayer flags have always been written,
-/// then a ribbon, then a sheet. [`PlantBox::ribbon`] and [`PlantBox::sheet`] make them;
-/// worldgen's `features::cloth` makes whole ribbons and sheets.
+/// What kind of cloth a plant box is, as its [`PlantBox::flap`] holds it (and for a ribbon,
+/// a sheet or a stiff hanging, its [`PlantBox::season`], which cloth has no other use for).
+/// The top two bits of `flap` say which: neither for a line, as prayer flags have always
+/// been written, then a ribbon, then a sheet, then a stiff hanging. [`PlantBox::ribbon`],
+/// [`PlantBox::sheet`] and [`PlantBox::stiff`] make them; worldgen's `features::cloth`
+/// makes whole ribbons, sheets and hangings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cloth {
     /// Not cloth.
@@ -113,12 +114,19 @@ pub enum Cloth {
     /// low z), (high x, high z), (low x, high z); and how big the whole sheet is, 0 to 3,
     /// for how far it billows.
     Sheet { gives: [u8; 4], span: u8 },
+    /// A piece of a stiff hanging, a banner or a short ribbon: how far a line would give
+    /// (as [`Cloth::Line`]) at its top and at its foot, 1 to 31, and between them as far
+    /// as the height has come. A hanging gives more the further below its top, evenly, so
+    /// it leans out downwind as one flat piece, and pieces meeting at a height give the
+    /// same there and never part. It moves as a line does (`flap_motion` in terrain.wgsl).
+    Stiff { top: u8, foot: u8 },
 }
 
 /// The top two bits of [`PlantBox::flap`], which say what kind of cloth a box is.
 const CLOTH_BITS: u8 = 0xC0;
 const RIBBON: u8 = 0x40;
 const SHEET: u8 = 0x80;
+const STIFF: u8 = 0xC0;
 /// How far a sheet gives where it is held least (see [`Cloth::Sheet`]).
 pub const SHEET_GIVE: u8 = 7;
 /// How far below its knot a ribbon bends, in cells (3 m): below that it would hang on as
@@ -140,6 +148,7 @@ impl PlantBox {
                 gives: [self.flap & 7, self.flap >> 3 & 7, self.season & 7, self.season >> 3 & 7],
                 span: self.season >> 6,
             },
+            STIFF => Cloth::Stiff { top: self.flap & 31, foot: self.season & 31 },
             _ => Cloth::Line(self.flap),
         }
     }
@@ -155,6 +164,7 @@ impl PlantBox {
                 let g = gives.map(|g| g.min(SHEET_GIVE));
                 (SHEET | g[0] | g[1] << 3, g[2] | g[3] << 3 | span.min(3) << 6)
             }
+            Cloth::Stiff { top, foot } => (STIFF | top.clamp(1, 31), foot.clamp(1, 31)),
         };
         self
     }
@@ -162,6 +172,11 @@ impl PlantBox {
     /// A length of a ribbon (see [`Cloth::Ribbon`]).
     pub fn ribbon(lo: [i32; 3], hi: [i32; 3], voxel: crate::Voxel, knot: u8, end: bool) -> Self {
         Self { lo, hi, voxel, sway_lo: false, sway_hi: false, thin: 0, season: 0, flap: 0 }.with_cloth(Cloth::Ribbon { knot, end })
+    }
+
+    /// A piece of a stiff hanging (see [`Cloth::Stiff`]).
+    pub fn stiff(lo: [i32; 3], hi: [i32; 3], voxel: crate::Voxel, top: u8, foot: u8) -> Self {
+        Self { lo, hi, voxel, sway_lo: false, sway_hi: false, thin: 0, season: 0, flap: 0 }.with_cloth(Cloth::Stiff { top, foot })
     }
 
     /// A tile of a sheet (see [`Cloth::Sheet`]).
@@ -1129,11 +1144,15 @@ pub fn add_plants<'a>(
                         frac[axis] = ((r as i32 + inset) / 2) as u32;
                     }
                 }
-                // Darker where a rooted stem meets the ground.
-                let ao = if !at_top && !b.sway_lo && !woven { 1 } else { 3 };
+                // Darker where a rooted stem meets the ground. Cloth is rooted nowhere: a
+                // hanging's foot darkened would band it with a shadow at every piece.
+                let ao = if !at_top && !b.sway_lo && b.flap == 0 { 1 } else { 3 };
                 let sways = if at_top { b.sway_hi } else { b.sway_lo };
                 // A box on a line moves all over, with the line, and so does other cloth.
-                let fl = ((m.jitter << flags::JITTER_SHIFT) & flags::JITTER_MASK)
+                // Cloth is dyed one colour all over: no voxel of it a shade off the next,
+                // which would cut a ribbon or a banner into blocks.
+                let jitter = if b.flap != 0 { 0 } else { m.jitter };
+                let fl = ((jitter << flags::JITTER_SHIFT) & flags::JITTER_MASK)
                     | if open { flags::SKY } else { 0 }
                     | if sways || b.flap != 0 { flags::FOLIAGE } else { 0 }
                     // Embers on a hearth and glass in a window shine as a whole voxel of
@@ -1143,6 +1162,7 @@ pub fn add_plants<'a>(
                 let code = match cloth {
                     Cloth::None => season_bits(b.season),
                     Cloth::Line(_) => tag_bits(flap_code(b.flap, sways)),
+                    Cloth::Stiff { top, foot } => tag_bits(flap_code(if at_top { top } else { foot }, false)),
                     Cloth::Ribbon { knot, .. } => tag_bits(cloth_code(cloth, knot as i32 + b.hi[1] - cell[1], 0)),
                     Cloth::Sheet { .. } => {
                         let corner = match (cell[0] == b.hi[0], cell[2] == b.hi[2]) {
@@ -1487,6 +1507,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stiff_hanging_is_one_even_piece_that_leans_out_from_its_top() {
+        let (m, stone, _) = mats();
+        let c = PaddedChunk::new();
+        // A ribbon two cells wide and a cell thick, hanging three voxels down from its knot.
+        let ribbon = PlantBox::stiff([5, 2, 6], [7, 14, 7], stone, 1, 13);
+        let mut mesh = ChunkMesh::default();
+        add_plants(&mut mesh, [ribbon].iter(), &c, [0, 0, 0], &m, &[]);
+        // Whole from top to foot: not cut where it crosses from one voxel to the next,
+        // so no seam runs across it, only its six faces.
+        assert_eq!(mesh.opaque.len(), 6 * 4);
+        for v in &mesh.opaque {
+            let y = (((v.a >> 6) & 63) * 4 + ((v.a >> 25) & 3)) as i32;
+            let fl = (v.b >> 24) as u8;
+            assert_eq!(fl >> flags::PLANT_SHIFT, 0, "no plant kind");
+            assert!(fl & flags::FOLIAGE != 0, "every corner moves with the wind");
+            assert_eq!(fl & flags::JITTER_MASK, 0, "dyed one colour all over");
+            assert_eq!((v.a >> 21) & 3, 3, "no shadow at its foot, as at a stem's");
+            // Still at the top, where it is tied, and giving most at its foot.
+            assert_eq!(tag_of(v.b), flap_code(if y == 14 { 1 } else { 13 }, false));
+        }
+    }
+
+    #[test]
     fn cloth_reads_back_as_it_was_made_and_a_line_as_it_always_was() {
         let (_, stone, _) = mats();
         let plain = PlantBox { lo: [0; 3], hi: [1; 3], voxel: stone, sway_lo: false, sway_hi: false, thin: 0, season: 9, flap: 0 };
@@ -1499,6 +1542,8 @@ mod tests {
             Cloth::Ribbon { knot: 63, end: true },
             Cloth::Sheet { gives: [0, 7, 3, 5], span: 3 },
             Cloth::Sheet { gives: [7, 0, 0, 1], span: 0 },
+            Cloth::Stiff { top: 1, foot: 31 },
+            Cloth::Stiff { top: 9, foot: 15 },
         ] {
             assert_eq!(plain.with_cloth(cloth).cloth(), cloth);
         }

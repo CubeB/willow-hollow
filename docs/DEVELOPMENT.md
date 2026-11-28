@@ -425,6 +425,13 @@ sheet's corners turn with the model it belongs to (`parts::place_fine`). Ribbons
 from the tie beam of a shrine's stone gate, and a camp in desert or savanna has a sail
 shade over its bench. Cloth casts a shadow that stays still, as the flags' do.
 
+A stiff hanging (`cloth::hanging`: a village tree's ribbons, banners) is one box per run
+of a colour down a column (`PlantBox::stiff`), each corner carrying how far it gives in
+the wind (`Cloth::Stiff`, through `flap_motion`): 1 at the top, more the further down, in
+proportion. The whole hanging leans out as one flat piece, with no row stepping away from
+the next and no seam between them; it takes neither the darkening at a stem's foot nor
+the per-voxel shading of plants, so each colour reads as one even strip.
+
 **Bees' and wasps' nests** (`crates/worldgen/src/features/nests.rs`) belong to the trees
 and boulders they are in, chosen by a hash of where each stands: a colony of bees in a
 hollow of an old tree or a crevice in a boulder, a wasps' globe under a branch.

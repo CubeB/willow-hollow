@@ -258,7 +258,9 @@ pub const TRAILING_CREEPER: Climber = Climber {
     stem: mat::IVY_TWIG,
     wood: mat::IVY_ROPE,
     streak: mat::IVY_ROPE_DARK,
-    leaves: [mat::CREEPER_GREEN_DARK, mat::VINE_GREEN, mat::VINE_GREEN],
+    // Evergreen, as ivy is: a creeper's leaf among them would fall in winter and leave
+    // the carpet in holes (#215).
+    leaves: [mat::IVY_GLOSS, mat::VINE_GREEN, mat::VINE_GREEN],
     autumn: None,
     flowers: None,
     berries: None,
@@ -1792,6 +1794,10 @@ impl RootFinder<'_> {
                 // Flowers around where people are.
                 let flowers = unit(root.seed.rotate_left(9)) < 0.3;
                 if let Some(params) = suited(col.biome, col.temperature > 0.5) {
+                    // What clothes a wall is ivy, which keeps its leaves through the winter,
+                    // and never the creeper of the trees about, which drops them and leaves
+                    // the wall in bare stems (#215).
+                    let params = if params.name == VIRGINIA_CREEPER.name { IVY } else { params };
                     out.push((root, if flowers { FLOWERING_VINE } else { params }));
                 }
             }
@@ -2766,6 +2772,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ivy_and_the_creeper_on_logs_keep_their_leaves_through_the_winter() {
+        // Only the Virginia creeper of the trees drops its leaves; ivy, on a wall or up a
+        // trunk, and the creeper trailing over a log or a boulder keep theirs (#215).
+        let mats = build();
+        let kind = |v| mats.get(v).plant;
+        for params in [IVY, TRAILING_CREEPER, FLOWERING_VINE, LIANA] {
+            for v in params.leaves {
+                assert_eq!(kind(v), voxel::plant::VINE, "{} drops leaf {v} in winter", params.name);
+            }
+        }
+        assert!(VIRGINIA_CREEPER.leaves.iter().all(|&v| kind(v) == voxel::plant::DECIDUOUS));
     }
 
     #[test]

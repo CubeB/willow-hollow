@@ -125,7 +125,7 @@ pub(super) fn build(mut f: Frame) -> (Built, Vec<String>) {
 
 /// A guild's banner on a pole out from the wall face at cell `face` (a +X face), at
 /// height `y` and cell `z`: a stiff hanging of its colours, the stripe down the middle
-/// and the hem cut in steps, stepping out a little in rows in the wind rather than
+/// and the hem cut in steps, leaning out a little in the wind as one piece rather than
 /// streaming (#203).
 fn banner(f: &mut Frame, face: i32, y: i32, z: i32, g: Guild) {
     let (field, stripe) = g.colours();
@@ -134,7 +134,7 @@ fn banner(f: &mut Frame, face: i32, y: i32, z: i32, g: Guild) {
     f.bx(IVec3::new(face + 13, y + 1, z), IVec3::new(face + 14, y + 2, z + 1), crate::materials::IRON);
     // Twelve cells along the pole and twelve down, every other pair of cells two short.
     let colour = |a: i32, d: i32| (d < 12 - (a / 2 % 2) * 2).then_some(if (4..8).contains(&a) { stripe } else { field });
-    f.fine.extend(cloth::hanging(IVec3::new(face + 1, y, z), 12, 12, false, 2, colour));
+    f.fine.extend(cloth::hanging(IVec3::new(face + 1, y, z), 12, 12, false, colour));
 }
 
 /// A guild's colours hung flat on the inside of a wall at cell `x` (`dir` into the room),
