@@ -211,14 +211,33 @@ pub fn greeting_said(town: &Town, r: &Resident, met: u32, hour: f32, date: f32) 
         facts.extend(life_facts(town, r, None));
     }
     let look = |f: &Fact, slot: &str| f.slots.iter().find(|s| s.0 == slot).map(|s| s.1.clone()).or_else(|| base(town, r, hour, date, slot));
+    let opening = one(&section(open), h(1), town, r, hour, date).unwrap_or_else(|| format!("Welcome to {}.", town.name));
+    // A greeting names somewhere: their own settlement, the next, the river, the tree or a
+    // place of the country about, and says where or when (the season). One of their own
+    // life that names nowhere, such as their household, waits to be asked about.
+    let bare = |s: &String| s.trim_start_matches("The ").to_string();
+    let mut places: Vec<String> = vec![town.name.clone(), "village tree".into()];
+    places.extend(town.near.iter().chain(&town.river).map(bare));
+    places.extend(town.neighbours.iter().map(|n| n.name.clone()));
+    places.extend(town.lore.sights.iter().map(|s| bare(&s.name)));
+    let mut close: Vec<String> = vec![town.name.clone(), "tree".into(), "spring".into(), "summer".into(), "autumn".into(), "winter".into()];
+    close.extend(town.near.iter().chain(&town.river).map(bare));
+    let names_somewhere = |said: &str| {
+        let all = format!("{opening} {said}");
+        places.iter().any(|p| all.contains(p.as_str())) && close.iter().any(|p| all.contains(p.as_str()))
+    };
+    let classic = facts.iter().take_while(|f| f.section.starts_with("remark")).count();
     let start = h(2) as usize % facts.len();
     let remark = (0..facts.len()).find_map(|k| {
-        let f = &facts[(start + k) % facts.len()];
+        let i = (start + k) % facts.len();
+        let f = &facts[i];
         let lines = section(f.section);
         let n = lines.len().max(1);
-        (0..lines.len()).find_map(|j| fill_with(lines[(h(3) as usize + j) % n], &|s| look(f, s))).map(|said| (said.clone(), f.named.clone().map(|n| Mention { line: said, ..n })))
+        (0..lines.len())
+            .filter_map(|j| fill_with(lines[(h(3) as usize + j) % n], &|s| look(f, s)))
+            .find(|said| i < classic || names_somewhere(said))
+            .map(|said| (said.clone(), f.named.clone().map(|n| Mention { line: said, ..n })))
     });
-    let opening = one(&section(open), h(1), town, r, hour, date).unwrap_or_else(|| format!("Welcome to {}.", town.name));
     match remark {
         Some((remark, named)) => (format!("{opening} {remark}"), named),
         None => (opening, None),
@@ -409,7 +428,8 @@ fn given(name: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct Tied {
     pub tie: Tie,
-    /// Who they are, by their settlement and home.
+    /// Who they are, by their settlement and home: for checking the tie from their side.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub who: Someone,
     pub settlement: usize,
     pub town: String,
@@ -966,6 +986,16 @@ impl<'a> Ctx<'a> {
     pub fn spoken(&self, s: &Stay) -> String {
         let (town, r) = (self.town, self.r);
         if s.spot.inside == Some(AWAY) {
+            // Away on a trip to a neighbour (#217), not at home: out on the road or there
+            // now, or, for a stay to come, the place they go to.
+            if let Some(g) = self.plan.trip.as_ref().filter(|_| r.from.is_none()) {
+                let now = std::ptr::eq(s, &self.plan.stays[self.current()]) && self.away().is_some();
+                return match self.leg().filter(|_| now) {
+                    Some(Leg::There) => "away from home".into(),
+                    Some(_) => "the road".into(),
+                    None => g.town.clone(),
+                };
+            }
             return match r.from.and_then(|h| town.hamlets.get(h)) {
                 Some(h) => format!("home to {}", h.name),
                 None => "home".into(),
@@ -1139,7 +1169,9 @@ impl<'a> Ctx<'a> {
                 Tie::Kin => "cousin".into(),
                 Tie::Friend => "friend".into(),
             },
-            "left_walk" => walking(self.left()?),
+            // As a distance, as the way is given: the hours they take on the road are the
+            // world's, which are longer than an ordinary walk of it would be.
+            "left_walk" => distance(self.left()?),
             "back_part" => {
                 let g = self.plan.trip.as_ref()?;
                 part_from(g.back.min(23.0), self.hour).into()
@@ -1733,6 +1765,12 @@ mod tests {
                     };
                     said.entry(key).or_default().push(c.answer(topic));
                 }
+                // A few of them, each to something else, to read.
+                if r.n % 9 == 4 {
+                    let topics = c.topics(0);
+                    let (topic, asked) = &topics[(r.n / 9) % (topics.len() - 1)];
+                    println!("  {} of {}, asked \"{asked}\": {}", r.person.name, town.name, c.answer(*topic));
+                }
             }
             let mut keys: Vec<&&str> = said.keys().collect();
             keys.sort();
@@ -1874,6 +1912,7 @@ mod tests {
     fn someone_met_away_from_home_says_where_they_are_from_and_bound() {
         let year_days = crate::season::DEFAULT_YEAR_DAYS;
         let mut seen = 0;
+        let mut shown: Vec<usize> = Vec::new();
         for town in some_towns() {
             for day in WORKDAY..WORKDAY + 14 {
                 let plans = day::plans(town, day, year_days);
@@ -1894,8 +1933,9 @@ mod tests {
                         }
                         // The way home and the way on, not the haunts of home.
                         assert!(ctx.ways().iter().any(|w| w.name == town.name), "{who}");
-                        if seen < 6 {
-                            println!("{who} ({}): {open} | {}", ctx.away_word().unwrap(), ctx.answer(Topic::Later));
+                        if !shown.contains(&r.n) && shown.len() < 6 {
+                            shown.push(r.n);
+                            println!("{who} ({}): {open} | {} | {}", ctx.away_word().unwrap(), ctx.answer(Topic::Later), ctx.answer(Topic::News));
                         }
                         seen += 1;
                     }

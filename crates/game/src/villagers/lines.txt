@@ -692,7 +692,7 @@ I walked over to {to} and back today. I'll sleep well.
 # Someone away from home on a trip (#217), met on the road or in the place they went to.
 #   {town}     where they are from;  {to}  where they are bound or visiting
 #   {host}, {host_tie}   whom they have come to see, and what they are to them
-#   {left_walk}  how far a walk they still have, on the road
+#   {left_walk}  how far they still have to go on the road ("a mile or so")
 
 [open abroad]
 Good {time} to you. Not from round here myself. I'm from {town}.
@@ -701,46 +701,45 @@ Good {time}. Out on the road, are you? Me too.
 Well met, stranger. Fine {season} for walking.
 
 [abroad going kin]
-I'm off to {to} to see family. {left_walk} on yet.
-I'm on my way to {to}, to see my {host_tie} {host}. {left_walk} on, I'd say.
-Off to {to}, to my {host_tie} {host}'s. Still {left_walk} to go.
-I'm walking over to {to} to see my {host_tie} {host}. It's {left_walk} yet.
+I'm on {place} to {to}, to see my {host_tie} {host}. Still {left_walk} to go, I'd say.
+Out on {place} to {to}, to my {host_tie} {host}'s. Still {left_walk} to go.
+I'm off to {to} to see family, on {place}. Still {left_walk} to go.
 
 [abroad going friend]
-Off to {to} to see an old friend. Still {left_walk} to go.
-I'm off to {to} to see my {host_tie} {host}. {left_walk} more, near enough.
-I'm going over to {to}. My {host_tie} {host} lives there. Still {left_walk} to go.
+I'm on {place} to {to}, to see my {host_tie} {host}. Still {left_walk} to go, near enough.
+Out on {place} to {to}. My {host_tie} {host} lives there. Still {left_walk} to go.
+Off to {to} to see an old friend. Still {left_walk} to go on {place}.
 
 [abroad going market]
-I'm bound for the market at {to}, with what we can spare. {left_walk} on yet.
-Off to market in {to}. If I'm late, all the good things will be gone. {left_walk} to go.
+I'm on {place} to the market at {to}, with what we can spare. Still {left_walk} to go.
+Off to market in {to}, and still {left_walk} on {place}. If I'm late, all the good things will be gone.
 
 [abroad going errand]
-I've an errand in {to}. {left_walk} on, near enough.
-Taking something over to {to} for somebody. Still {left_walk} to go.
+I'm on {place} to {to}, on an errand. Still {left_walk} to go, near enough.
+Taking something over to {to} for somebody. Still {left_walk} on {place}.
 
 [abroad there kin]
-I'm over from {town}, seeing family.
-I'm in from {town}, visiting my {host_tie} {host}.
-I've walked over from {town} to see my {host_tie} {host}. Not changed a bit.
+I'm {place}, over from {town}, seeing family.
+I'm {place}, in from {town} to see my {host_tie} {host}.
+I've walked over from {town} to see my {host_tie} {host}. It's good to be {place} now and then.
 
 [abroad there friend]
-I'm over from {town}, seeing an old friend.
-I'm here from {town} to see my {host_tie} {host}. We've a lot to catch up on.
-I'm visiting from {town}. My {host_tie} {host} lives here.
+I'm {place}, over from {town}, seeing an old friend.
+I'm {place}, here from {town} to see my {host_tie} {host}. We've a lot to catch up on.
+I'm visiting from {town}, {place} for a while. My {host_tie} {host} lives here.
 
 [abroad there market]
-I've come over from {town} for the market. Better stalls than ours, I'll grant.
-In from {town} for the market. I've done well, too.
+I've come over from {town} for the market. Better stalls than ours, I'll grant. It's good to be {place} for a day.
+I'm {place}, in from {town} for the market. I've done well, too.
 
 [abroad there errand]
-I'm here from {town} on an errand. Nearly done, and then the long walk home.
-Just in from {town} on an errand. Nobody else would go, so here I am.
+I'm {place}, here from {town} on an errand. Nearly done, and then the long walk home.
+Just in from {town} on an errand, and {place}. Nobody else would go, so here I am.
 
 [abroad home]
-I'm on my way home to {town}. {left_walk} yet, and I'll be glad of my own bed.
-Walking back to {town} from {to}. Still {left_walk} to go.
-Going home to {town}. {to} was good, but there's nowhere like home.
+I'm on {place} home to {town}. Still {left_walk} to go, and I'll be glad of my own bed.
+Walking back to {town} from {to}. Still {left_walk} on {place}.
+On {place} home to {town}. {to} was good, but there's nowhere like home.
 
 [abroad later day]
 I'll be home in {town} before dark, if my feet hold out.
